@@ -147,4 +147,20 @@ describe('Verified genealogy audience previews and atomic send snapshots (Postgr
    await request(app.getHttpServer()).post('/calendar/events/preview').set(auth(host)).send({audienceSelection:selection()}).expect(400);
   }finally{await db.query('DELETE FROM parent_links WHERE child_id=ANY($1::uuid[])',[extra]);await db.query('DELETE FROM persons WHERE id=ANY($1::uuid[])',[extra]);}
  });
+ it('allows verified email-only organizers and recipients without treating unverified accounts as eligible', async () => {
+  const ids = [host.id, child.id, grand.id];
+  await db.query('UPDATE user_accounts SET is_phone_verified=FALSE WHERE id=ANY($1::uuid[])', [ids]);
+  await db.query(`INSERT INTO account_email_identities(email,user_id) VALUES
+    ('calendar-organizer@example.test',$1),('calendar-invitee@example.test',$2)`, [host.id, child.id]);
+  try {
+    const audience = await preview();
+    expect(audience.recipients.map((r: any) => r.userId).sort()).toEqual([child.id, cross.id].sort());
+    expect(JSON.stringify(audience)).not.toContain('@example.test');
+    const created = await request(app.getHttpServer()).post('/calendar/events').set(auth(host)).send(event(audience)).expect(201);
+    expect(created.body.invitedUserIds.sort()).toEqual([child.id, cross.id].sort());
+  } finally {
+    await db.query('DELETE FROM account_email_identities WHERE user_id=ANY($1::uuid[])', [ids]);
+    await db.query('UPDATE user_accounts SET is_phone_verified=TRUE WHERE id=ANY($1::uuid[])', [ids]);
+  }
+ });
 });

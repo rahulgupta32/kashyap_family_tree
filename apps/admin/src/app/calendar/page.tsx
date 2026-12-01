@@ -329,7 +329,7 @@ export default function CalendarAdminPage() {
                 )}
               </div>
               {ev.lifecycleState === 'CANCELLED' && <p role="status">{label('cancelled')}</p>}
-              {ev.rsvpCounts && <p>{label('attendance')}: {ev.rsvpCounts.going} Going · {ev.rsvpCounts.maybe} Maybe · {ev.rsvpCounts.declined} Declined</p>}
+              {ev.rsvpCounts && <p>{label('attendance')}: {ev.rsvpCounts.going} Going · {ev.rsvpCounts.maybe} Maybe · {ev.rsvpCounts.declined} Declined{ev.rsvpCounts.awaiting !== undefined && ` · ${ev.rsvpCounts.awaiting} awaiting reply`}</p>}
               {ev.canManage && ev.lifecycleState !== 'CANCELLED' && <button type="button" disabled={actionLoading||blockedEdits.has(ev.id)} onClick={async()=>{
                 setEditing(ev);setEditDescription(ev.description??'');setEditLocation(ev.location??'');setEditTitle(ev.title);setEditStart(ev.startsAt?formatNepalInstant(ev.startsAt).slice(0,16).replace(' ','T'):'');setEditTimeChanged(false);setCancelReason('');setHistory([]);
                 try{if(accessToken){const revisions=await ApiClient.calendarRequest(accessToken,`events/${ev.id}/history`);if(requestScopeRef.current===requestScope)setHistory(revisions);}}

@@ -7,10 +7,48 @@ import 'package:kashyap_mobile/screens/notification_inbox_screen.dart';
 import 'package:kashyap_mobile/screens/person_search_screen.dart';
 import 'package:kashyap_mobile/screens/my_change_requests_screen.dart';
 import 'package:kashyap_mobile/screens/official_notices_screen.dart';
+import 'package:kashyap_mobile/screens/calendar_event_detail_screen.dart';
 import 'package:kashyap_mobile/services/genealogy_api_service.dart';
 import 'native_session_test.dart' show jsonResponse;
 
 void main() {
+  for(final denied in [false,true]) {
+    testWidgets('Mocked calendar notice opens exact event with fresh authorization (denied=$denied)', (tester) async {
+      const eventId='45d25f51-3d35-49f9-8c77-41e903753e9c';
+      final paths=<String>[];
+      final service=GenealogyApiService(client:MockClient((request) async {
+        paths.add(request.url.path);
+        expect(request.headers['Authorization'],'Bearer event-notice-session');
+        if(request.url.path=='/notifications/preferences') {
+          return jsonResponse({'inAppEnabled':true,'workflowEnabled':true,'chatEnabled':true,'familyEventsEnabled':true});
+        }
+        if(request.url.path=='/notifications') {
+          return jsonResponse({'items':[{'id':'event-notice','message':'Attendance response available',
+            'destination':'/calendar','calendarEventId':eventId,'createdAt':'2026-12-02T00:00:00Z','readAt':null}], 'nextCursor':null});
+        }
+        if(request.url.path=='/notifications/event-notice/read') { return jsonResponse({'id':'event-notice'}); }
+        if(request.url.path=='/calendar/events/$eventId') {
+          return denied?jsonResponse({'message':'Private server denial detail'},403)
+            :jsonResponse({'id':eventId,'title':'Authorized exact ceremony','canManage':false,'lifecycleState':'ACTIVE'});
+        }
+        return jsonResponse({'message':'Unexpected request'},404);
+      }))..setAuthToken('event-notice-session');
+      addTearDown(service.dispose);
+      addTearDown(() async {await tester.pumpWidget(const SizedBox.shrink());await tester.pump();});
+      await tester.pumpWidget(MaterialApp(home:NotificationInboxScreen(apiService:service)));
+      await tester.pumpAndSettle();
+      final notice=find.text('Attendance response available');
+      await tester.scrollUntilVisible(notice,200,scrollable:find.byType(Scrollable).first);
+      await tester.pumpAndSettle();await tester.tap(notice.hitTestable());await tester.pumpAndSettle();
+      expect(tester.widget<CalendarEventDetailScreen>(find.byType(CalendarEventDetailScreen)).eventId,eventId);
+      expect(paths,contains('/calendar/events/$eventId'));
+      expect(paths.indexOf('/notifications/event-notice/read'),lessThan(paths.indexOf('/calendar/events/$eventId')));
+      expect(paths, isNot(contains('/calendar/events')));
+      expect(find.text('Authorized exact ceremony'),denied?findsNothing:findsOneWidget);
+      if(denied) {expect(find.textContaining('Event unavailable or access denied.'),findsOneWidget);}
+      expect(find.textContaining('Private server denial detail'),findsNothing);
+    });
+  }
   testWidgets('Mocked inbox forwards authenticated broadcast locator to fresh detail request', (tester) async {
     const broadcastId = 'b273ab63-11f7-45da-bd31-dcdeef9d8e34';
     final paths = <String>[];

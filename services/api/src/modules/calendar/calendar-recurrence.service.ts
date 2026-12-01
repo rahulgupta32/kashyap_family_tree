@@ -4,6 +4,7 @@ import { AuditOutboxRepository } from '../../database/repositories/audit-outbox.
 import { allowedFields, textField, uuid } from '../community/community-policy';
 import { annualOccurrence, ANNUAL_RULE_VERSION } from './annual-occurrence';
 import { CalendarDeliveryService } from './calendar-delivery.service';
+import { verifiedCalendarIdentity } from './calendar-eligibility';
 
 @Injectable()
 export class CalendarRecurrenceService implements OnModuleInit, OnModuleDestroy {
@@ -15,7 +16,7 @@ export class CalendarRecurrenceService implements OnModuleInit, OnModuleDestroy 
  },60000);}
  onModuleDestroy(){if(this.timer)clearInterval(this.timer);}
  private async actor(tx:any,id:string,review=false){
-  const u=(await tx.query(`SELECT u.* FROM user_accounts u WHERE u.id=$1 AND u.is_active AND u.is_phone_verified
+  const u=(await tx.query(`SELECT u.* FROM user_accounts u WHERE u.id=$1 AND u.is_active AND ${verifiedCalendarIdentity()}
    AND NOT u.is_suspended AND u.deleted_at IS NULL FOR SHARE`,[id])).rows[0];
   const roles=(await tx.query('SELECT role FROM user_roles WHERE user_id=$1 FOR SHARE',[id])).rows.map((r:any)=>r.role);
   if(!u||!roles.some((r:string)=>review?r==='SUPER_ADMIN':!['GUEST','REGISTERED_USER'].includes(r)))throw new ForbiddenException('Current verified account and authority required');

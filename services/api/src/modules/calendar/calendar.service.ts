@@ -132,8 +132,8 @@ export class CalendarService {
     const ids=(await client.query('SELECT invited_user_id FROM event_invitations WHERE event_id=$1 AND revoked_at IS NULL ORDER BY invited_user_id',[event.id])).rows.map((x:any)=>x.invited_user_id);
     await client.query('INSERT INTO calendar_event_revisions(event_id,version,actor_id,action,snapshot) VALUES($1,$2,$3,$4,$5)',
       [event.id,event.version,actorId,action,JSON.stringify({...event,invitedUserIds:ids})]);
-    await this.delivery.recordNotice(event,action,actorId,client);
-    await this.delivery.reschedule(event,client);
+    const notice=await this.delivery.recordNotice(event,action,actorId,client);
+    await this.delivery.reschedule(event,client,action==='CALENDAR_EVENT_CREATED'?notice:undefined);
   }
   private async selectionTransaction<T>(run:(client:any)=>Promise<T>):Promise<T>{
     try{return await this.db.transaction(async client=>{
@@ -364,16 +364,26 @@ export class CalendarService {
       if(!e)throw new NotFoundException('Event not found');
       if(!await this.canViewEvent(e,{id:userId,roles:[]} as any,client))throw new ForbiddenException({errorCode:ErrorCode.FORBIDDEN,message:'Cannot RSVP to an event you cannot view'});
       if(e.lifecycle_state==='CANCELLED')throw new ConflictException('Event is cancelled');
+      // The event lock serializes responses, audience revocation and host changes.
+      // Preserve the previous status so retries do not notify the organizer twice.
+      const previous=(await client.query('SELECT rsvp_status FROM event_invitations WHERE event_id=$1 AND invited_user_id=$2 AND revoked_at IS NULL',[id,userId])).rows[0];
       await client.query(`INSERT INTO event_invitations(event_id,invited_user_id,rsvp_status,notes) VALUES($1,$2,$3,$4)
         ON CONFLICT(event_id,invited_user_id) DO UPDATE SET rsvp_status=$3,notes=$4,revoked_at=NULL,updated_at=NOW()`,[id,userId,dto.response,dto.note??null]);
-      if(dto.response==='DECLINED')await client.query("UPDATE calendar_event_reminders SET status='CANCELLED' WHERE event_id=$1 AND recipient_user_id=$2 AND status='PENDING'",[id,userId]);
+      if(dto.response==='DECLINED'){
+        await client.query("UPDATE calendar_event_reminders SET status='CANCELLED' WHERE event_id=$1 AND recipient_user_id=$2 AND status='PENDING'",[id,userId]);
+        await client.query("UPDATE calendar_event_day_reminders SET status='CANCELLED' WHERE event_id=$1 AND recipient_user_id=$2 AND status='PENDING'",[id,userId]);
+      }
       // Re-enabled attendance must not replay reminders already emitted.
       else{
+        await this.delivery.scheduleEventDay(e,client,userId);
         await client.query(`UPDATE calendar_event_reminders SET status='PENDING' WHERE event_id=$1 AND recipient_user_id=$2 AND event_version=$3
           AND status='CANCELLED' AND due_at>NOW()`,[id,userId,e.version]);
         await client.query(`INSERT INTO calendar_event_reminders(event_id,event_version,recipient_user_id,offset_minutes,due_at)
           SELECT e.id,e.version,$2,minutes,e.starts_at-(minutes*INTERVAL '1 minute') FROM calendar_events e CROSS JOIN UNNEST(e.reminder_offsets) minutes
           WHERE e.id=$1 AND e.starts_at-(minutes*INTERVAL '1 minute')>NOW() ON CONFLICT DO NOTHING`,[id,userId]);
+      }
+      if(previous?.rsvp_status!==dto.response){
+        await this.delivery.recordRsvpChange(e,userId,previous?.rsvp_status??null,dto.response,client);
       }
       return {success:true,myRsvp:dto.response};
     });
@@ -383,15 +393,17 @@ export class CalendarService {
     const canManage=!e.recurrence_rule_id&&await this.manageable(e,userId,client);
     let counts:any;
     const selection=canManage&&e.audience_preview_id?(await this.db.query('SELECT selection FROM calendar_audience_previews WHERE id=$1',[e.audience_preview_id],client)).rows[0]?.selection:undefined;
-    if(canManage)counts=(await this.db.query(`SELECT count(*) FILTER(WHERE rsvp_status='GOING')::int AS going,
-      count(*) FILTER(WHERE rsvp_status='MAYBE')::int AS maybe,count(*) FILTER(WHERE rsvp_status='DECLINED')::int AS declined
+    if(e.host_user_id===userId&&!e.recurrence_rule_id)counts=(await this.db.query(`SELECT count(*) FILTER(WHERE rsvp_status='GOING')::int AS going,
+      count(*) FILTER(WHERE rsvp_status='MAYBE')::int AS maybe,count(*) FILTER(WHERE rsvp_status='DECLINED')::int AS declined,
+      count(*) FILTER(WHERE rsvp_status='INVITED')::int AS awaiting
       FROM event_invitations WHERE event_id=$1 AND revoked_at IS NULL`,[e.id],client)).rows[0];
     return {recurrenceRuleId:e.recurrence_rule_id??null,recurrenceYear:e.recurrence_year??null,audienceSelection:selection,id:e.id,createdByUserId:e.host_user_id,title:e.title,description:e.description??undefined,eventType:e.event_type,
       audienceScope:e.audience_scope,branchId:e.branch_id,location:e.location,isAllDay:!e.starts_at,solarDate:e.date_bs,
       tithiYearBs:e.tithi_year_bs,tithiMonthBs:e.tithi_month_bs,tithiPaksha:e.tithi_paksha,tithiNumber:e.tithi_number,
       startsAt:e.starts_at?new Date(e.starts_at).toISOString():null,reminderOffsets:e.reminder_offsets,version:e.version,lifecycleState:e.lifecycle_state,
       invitedUserIds:canManage?(await this.db.query('SELECT invited_user_id FROM event_invitations WHERE event_id=$1 AND revoked_at IS NULL ORDER BY invited_user_id',[e.id],client)).rows.map(r=>r.invited_user_id):undefined,
-      canManage,rsvpCounts:counts,myRsvp:invitation?.rsvp_status,createdAt:e.created_at,updatedAt:e.updated_at};
+      canManage,canMessageOrganizer:e.lifecycle_state==='ACTIVE'&&e.host_user_id!==userId&&!!invitation&&invitation.rsvp_status!=='DECLINED',
+      rsvpCounts:counts,myRsvp:invitation?.rsvp_status,createdAt:e.created_at,updatedAt:e.updated_at};
   }
 }
 

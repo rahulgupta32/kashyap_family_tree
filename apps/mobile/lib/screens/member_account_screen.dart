@@ -11,6 +11,7 @@ import 'policy_acknowledgements_screen.dart';
 import 'sign_in_screen.dart';
 import 'authenticator_screen.dart';
 import 'read_only_tree_screen.dart';
+import 'person_invitation_screen.dart';
 
 class MemberAccountScreen extends StatefulWidget {
   final GenealogyApiService api;
@@ -97,6 +98,8 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
                       child: const Text('Sign in')))));
     }
     final person = _profile?['person'] as Map? ?? {};
+    final personalProfile = _profile?['personalProfile'];
+    final selfBirth = personalProfile is Map ? personalProfile['birthDate'] : null;
     final name = person['primaryNameNepali']?.toString().isNotEmpty == true
         ? person['primaryNameNepali'].toString()
         : person['primaryNameEnglish']?.toString() ?? '';
@@ -178,6 +181,9 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
                             'व्यक्तिगत विवरण · Personal information'),
                         Card(
                             child: Column(children: [
+                          if (_profile!['personId'] == null && selfBirth is Map && selfBirth['value'] is String)
+                            _detail(Icons.cake_outlined, 'जन्म (Born)',
+                                '${selfBirth['value']} ${selfBirth['calendar']}'),
                           if (person['birthDateBs'] != null ||
                               person['birthYearBs'] != null)
                             _detail(Icons.cake_outlined, 'जन्म (Born)',
@@ -194,6 +200,10 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
                         const HeritageHeading('वंशावली · Genealogy'),
                         Card(
                             child: Column(children: [
+                          if (_profile!['personId'] == null)
+                            _link(Icons.link,
+                              'परिवारको निमन्त्रणा स्वीकार गर्नुहोस् (Accept family invitation)',
+                              () => _open(PersonInvitationScreen(api: widget.api))),
                           if (_profile!['personId'] is String)
                             _link(
                                 Icons.account_tree_outlined,

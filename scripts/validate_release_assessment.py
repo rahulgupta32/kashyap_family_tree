@@ -30,17 +30,17 @@ def main():
         for key in ('source_evidence', 'test_suite_context'):
             for path in reviewed[key].split(';'):
                 assert (ROOT / path).is_file(), f'{row["requirement_id"]}: nonexistent evidence: {path}'
-    master = (ROOT / 'docs/baseline/extracted_text/Kashyap_Adhikari_Master_Requirements_SDLC_Specification.txt').read_text().splitlines()
+    master = (ROOT / 'docs/baseline/extracted_text/Kashyap_Adhikari_Master_Requirements_SDLC_Specification.txt').read_text(encoding='utf-8').splitlines()
     nfrs = [r for r in assessment if r['requirement_id'].startswith('NFR-')]
     assert len(nfrs) == 31
     for row in nfrs:
         i = master.index(row['requirement_id'])
         assert row['frozen_nfr_target'] == master[i + 2], f'{row["requirement_id"]}: frozen target changed'
     counts = Counter(r['implementation_status'] for r in assessment)
-    report = (ROOT / 'docs/execution/RELEASE_IMPLEMENTATION_ASSESSMENT.md').read_text()
+    report = (ROOT / 'docs/execution/RELEASE_IMPLEMENTATION_ASSESSMENT.md').read_text(encoding='utf-8')
     for status, count in counts.items():
         assert f'| {status} | {count} | {count / 260:.1%} |' in report, 'Summary count is stale'
-    execution_map = (ROOT / 'docs/execution/PRODUCTION_COMPLETION_EXECUTION_MAP.md').read_text()
+    execution_map = (ROOT / 'docs/execution/PRODUCTION_COMPLETION_EXECUTION_MAP.md').read_text(encoding='utf-8')
     partial_by_area = defaultdict(set)
     for row in assessment:
         if row['implementation_status'] == 'PARTIALLY_COMPLETED':

@@ -10,6 +10,7 @@ import 'theme/app_theme.dart';
 import 'screens/person_search_screen.dart';
 import 'screens/sign_in_screen.dart';
 import 'screens/authenticator_screen.dart';
+import 'screens/personal_profile_onboarding.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -121,11 +122,20 @@ class _KashyapAppState extends State<KashyapApp> with WidgetsBindingObserver {
     );
   }
 
-  Widget _authenticatedSearch() => _pushInbox == null ? _personSearch()
+  Widget _authenticatedSearch() => PersonalProfileGate(api: _apiService,
+    onSignOut: () async {
+      try { await _push?.signOut(); }
+      finally {
+        try { await _apiService.logout(); }
+        finally { if (mounted) { setState(() { _browsePublic = false; _sessionEpoch++; }); } }
+      }
+    }, content: (findFamily) => _pushInbox == null ? _personSearch(findFamily: findFamily)
     : NativePushInboxEntry(apiService: _apiService, router: _pushInbox!,
-        onEnablePush: _push?.enable, onDisablePush: _push?.disable, child: _personSearch());
+        onEnablePush: _push?.enable, onDisablePush: _push?.disable,
+        child: _personSearch(findFamily: findFamily)));
 
-  Widget _personSearch() => PersonSearchScreen(apiService: _apiService,
+  Widget _personSearch({bool findFamily = false}) => PersonSearchScreen(apiService: _apiService,
+              findFamilyOnOpen: findFamily,
               onSignIn: () => setState(() => _browsePublic = false),
               onEnablePush: _push?.enable,
               onDisablePush: _push?.disable,

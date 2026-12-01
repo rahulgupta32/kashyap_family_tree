@@ -78,6 +78,66 @@ describe('Governed private/branch group roles and membership boundaries (Postgre
    process.env=previous;
   }
  });
+ it('revokes suspended call media before reconciling participants and retries a provider failure',async()=>{
+  const previous=process.env;
+  process.env={...previous,CHAT_CALLS_ENABLED:'true',CHAT_MEDIA_ENABLED:'true',
+   CHAT_LIVEKIT_URL:'wss://fixture.livekit.cloud',CHAT_LIVEKIT_API_KEY:'fixture',
+   CHAT_LIVEKIT_API_SECRET:'fixture-only-secret-fixture-only-secret'};
+  const provider=jest.spyOn(globalThis,'fetch').mockResolvedValue(new Response(null,{status:200}));
+  try {
+   const g=await group(),route=`/chat/conversations/${g.id}/call`,server=app.getHttpServer();
+   const start=(await request(server).post(route).set(auth(owner)).send({action:'START',media:'VOICE'}).expect(201)).body.call;
+   await request(server).post(route).set(auth(b)).send({action:'JOIN',callId:start.id}).expect(201);
+   await request(server).post(route).set(auth(b)).send({action:'MEDIA',callId:start.id}).expect(201);
+   await db.query('UPDATE user_accounts SET is_suspended=TRUE WHERE id=$1',[b.id]);
+   provider.mockClear();provider.mockResolvedValueOnce(new Response(null,{status:503}));
+   await request(server).get(route).set(auth(owner)).expect(503);
+   expect((await db.query('SELECT user_id FROM chat_call_participants WHERE call_id=$1 AND user_id=$2',[start.id,b.id])).rows).toHaveLength(1);
+   const current=(await request(server).get(route).set(auth(owner)).expect(200)).body.call;
+   expect(current).toMatchObject({state:'ACTIVE',participantCount:1,joined:true});
+   expect(provider).toHaveBeenCalledTimes(2);
+   for(const [,options] of provider.mock.calls)
+    expect(JSON.parse(String(options.body))).toMatchObject({room:start.id,identity:b.id});
+   expect((await db.query('SELECT user_id FROM chat_call_participants WHERE call_id=$1 AND user_id=$2',[start.id,b.id])).rows).toHaveLength(0);
+  } finally {
+   await db.query('UPDATE user_accounts SET is_suspended=FALSE WHERE id=$1',[b.id]);
+   provider.mockRestore();process.env=previous;
+  }
+ });
+ it('cleans an ineligible direct call before denial without letting unauthorized callers trigger teardown',async()=>{
+  const previous=process.env;
+  process.env={...previous,CHAT_CALLS_ENABLED:'true',CHAT_MEDIA_ENABLED:'true',
+   CHAT_LIVEKIT_URL:'wss://fixture.livekit.cloud',CHAT_LIVEKIT_API_KEY:'fixture',
+   CHAT_LIVEKIT_API_SECRET:'fixture-only-secret-fixture-only-secret'};
+  const provider=jest.spyOn(globalThis,'fetch').mockResolvedValue(new Response(null,{status:200}));
+  try {
+   const direct=await chat.create(owner,{type:'DIRECT',personId:b.personId});
+   const route=`/chat/conversations/${direct.id}/call`,server=app.getHttpServer();
+   const call=(await request(server).post(route).set(auth(owner)).send({action:'START',media:'VOICE'}).expect(201)).body.call;
+   await request(server).post(route).set(auth(b)).send({action:'JOIN',callId:call.id}).expect(201);
+   await request(server).post(route).set(auth(b)).send({action:'MEDIA',callId:call.id}).expect(201);
+   await db.query('UPDATE user_accounts SET is_suspended=TRUE WHERE id=$1',[b.id]);
+   provider.mockClear();
+   await request(server).get(route).set(auth(c)).expect(404);
+   await request(server).get(route).set(auth(b)).expect(403);
+   expect(provider).not.toHaveBeenCalled();
+   // The suspended peer is disconnected, but remaining-participant removal fails.
+   // Persisted signaling state must remain retryable rather than partially commit.
+   provider.mockResolvedValueOnce(new Response(null,{status:200})).mockResolvedValueOnce(new Response(null,{status:503}));
+   await request(server).get(route).set(auth(owner)).expect(503);
+   expect((await db.query('SELECT user_id FROM chat_call_participants WHERE call_id=$1',[call.id])).rows).toHaveLength(2);
+   expect((await db.query('SELECT state FROM chat_calls WHERE id=$1',[call.id])).rows[0].state).toBe('ACTIVE');
+   const denied=(await request(server).post(route).set(auth(owner)).send({action:'MEDIA',callId:call.id}).expect(403)).body;
+   expect(denied.message).toBe('Direct conversation is unavailable');
+   expect(denied.call).toBeUndefined();expect(denied.token).toBeUndefined();
+   expect((await db.query('SELECT user_id FROM chat_call_participants WHERE call_id=$1',[call.id])).rows).toHaveLength(0);
+   expect((await db.query('SELECT state FROM chat_calls WHERE id=$1',[call.id])).rows[0].state).toBe('ENDED');
+   await expect(chat.access(direct.id,owner)).rejects.toThrow('Direct conversation is unavailable');
+  } finally {
+   await db.query('UPDATE user_accounts SET is_suspended=FALSE WHERE id=$1',[b.id]);
+   provider.mockRestore();process.env=previous;
+  }
+ });
  it('creates selected members and exactly one owner atomically, without caller-supplied roles',async()=>{
   await request(app.getHttpServer()).post('/chat/conversations').send({type:'GROUP'}).expect(401);
   await request(app.getHttpServer()).post('/chat/conversations').set(auth(owner)).send({type:'GROUP',title:'Invalid',memberPersonIds:[b.personId],roles:['OWNER']}).expect(400);

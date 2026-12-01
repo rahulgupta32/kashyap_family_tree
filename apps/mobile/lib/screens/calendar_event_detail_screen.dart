@@ -3,6 +3,7 @@ import '../services/genealogy_api_service.dart';
 import '../services/calendar_time.dart';
 import '../widgets/heritage.dart';
 import 'calendar_session_guard.dart';
+import 'chat_screen.dart';
 
 class CalendarEventDetailScreen extends StatefulWidget {
   final GenealogyApiService api;
@@ -106,6 +107,33 @@ class _CalendarEventDetailScreenState extends State<CalendarEventDetailScreen>
     catch (_) { if (checkCalendarSession()) setState(() { _busy=false; _error='कार्य पुष्टि भएन। पुनः लोड गर्नुहोस्। (Action unconfirmed. Reload.)'; }); }
   }
 
+  Future<void> _messageOrganizer() async {
+    final userId = widget.api.chatAccountId;
+    if (_busy || userId == null || !checkCalendarSession()) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final conversation = await widget.api.requestJson(
+        '/chat/event-organizers/${Uri.encodeComponent(widget.eventId)}', method: 'POST',
+        boundAccountId: userId,
+      );
+      if (!mounted || !checkCalendarSession()) return;
+      if (conversation is! Map || conversation['id'] is! String ||
+          conversation['type'] != 'DIRECT' || conversation['isParticipant'] != true) {
+        throw const FormatException('Organizer conversation unavailable');
+      }
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChatConversationScreen(
+        api: widget.api, conversation: conversation, userId: userId,
+      )));
+      if (checkCalendarSession()) await _load();
+    } catch (_) {
+      if (checkCalendarSession()) {
+        setState(() => _error = 'आयोजकसँग कुराकानी उपलब्ध छैन। (Organizer conversation unavailable.)');
+      }
+    } finally {
+      if (checkCalendarSession()) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final event = _event;
@@ -132,6 +160,10 @@ class _CalendarEventDetailScreenState extends State<CalendarEventDetailScreen>
                 if (event != null) ...[
                   HeritageHeading(event['title'] as String,
                       icon: Icons.event_outlined),
+                  if (event['canMessageOrganizer'] == true && widget.api.chatAccountId != null)
+                    OutlinedButton.icon(onPressed: _busy ? null : _messageOrganizer,
+                      icon: const Icon(Icons.chat_outlined),
+                      label: const Text('आयोजकलाई सन्देश · Message organizer')),
                   Card(
                       child: Padding(
                           padding: const EdgeInsets.all(18),
@@ -166,7 +198,8 @@ class _CalendarEventDetailScreenState extends State<CalendarEventDetailScreen>
                                           'स्थान (Venue): ${event['location']}')),
                                 if (event['rsvpCounts'] is Map)
                                   Text(
-                                      'उपस्थिति (Attendance): ${event['rsvpCounts']['going']} Going · ${event['rsvpCounts']['maybe']} Maybe · ${event['rsvpCounts']['declined']} Declined'),
+                                      'उपस्थिति (Attendance): ${event['rsvpCounts']['going']} Going · ${event['rsvpCounts']['maybe']} Maybe · ${event['rsvpCounts']['declined']} Declined'
+                                      '${event['rsvpCounts']['awaiting'] is int ? ' · ${event['rsvpCounts']['awaiting']} awaiting reply' : ''}'),
                               ]))),
                   if (event['lifecycleState'] != 'CANCELLED')
                     Wrap(spacing: 8, children: [

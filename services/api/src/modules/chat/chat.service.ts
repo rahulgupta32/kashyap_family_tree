@@ -8,13 +8,14 @@ import { GenealogyService } from '../genealogy/genealogy.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import { allowedFields, branchAccess, canModerate, globalAdmin, member, textField, uuid } from '../community/community-policy';
 import { directParticipantsEligible, eligibleDirectConversationIds } from './direct-chat-safety';
+import { eventVisibility } from '../calendar/calendar-eligibility';
 
 @Injectable()
 export class ChatService {
  constructor(private readonly db:DatabaseService,private readonly audit:AuditOutboxRepository,private readonly genealogy:GenealogyService,private readonly privacy:PrivacyEngineService,
   private readonly media: ChatMediaService = new ChatMediaService()) {}
 
- async access(id:string,user:AuthenticatedUser,client?:PoolClient) {
+ private async participantAccess(id:string,user:AuthenticatedUser,client?:PoolClient) {
   member(user);uuid(id);
   const result=await this.db.query(`SELECT c.* FROM chat_conversations c JOIN chat_participants p ON p.conversation_id=c.id
    WHERE c.id=$1 AND p.user_id=$2 AND p.left_at IS NULL AND p.removed_at IS NULL
@@ -23,8 +24,18 @@ export class ChatService {
      AND (c.branch_id IS NULL OR r.branch_id=c.branch_id OR r.role IN ('SUPER_ADMIN','CENTRAL_ADMIN'))) `+(client?' FOR UPDATE OF c':''),[id,user.id],client);
   const row=result.rows[0];if(!row)throw new NotFoundException('Conversation not found');
   branchAccess(user,row.branch_id);
+  return row;
+ }
+ async access(id:string,user:AuthenticatedUser,client?:PoolClient) {
+  const row=await this.participantAccess(id,user,client);
   if(row.conversation_type==='DIRECT'&&!await directParticipantsEligible(this.db,id,client))throw new ForbiddenException('Direct conversation is unavailable');
   return row;
+ }
+ // Call cleanup may need to disconnect an ineligible counterpart. This still
+ // requires a current eligible caller and holds the normal conversation lock;
+ // callers must recheck direct eligibility before exposing any call state.
+ async lockForCallReconciliation(id:string,user:AuthenticatedUser,client:PoolClient) {
+  return this.participantAccess(id,user,client);
  }
  async list(user:AuthenticatedUser) {
   member(user);
@@ -48,19 +59,7 @@ export class ChatService {
    });
    const target=(await this.db.query(`SELECT p.*,u.id AS account_id FROM user_accounts u JOIN persons p ON p.id=u.person_id WHERE u.person_id=$1 AND u.is_active=true AND u.is_suspended=false AND u.deleted_at IS NULL AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id AND r.role NOT IN ('GUEST','REGISTERED_USER'))`,[person.id])).rows[0];
    if(!target||target.account_id===user.id||this.privacy.isMinorOrUncertainAge(target))throw new BadRequestException('This profile is unavailable for direct chat');
-   const pair=[user.id,target.account_id].sort(),key=pair.join(':');
-   return this.db.transaction(async client=>{
-    // Same pair always uses one conversation even across simultaneous requests.
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`chat:${key}`]);
-    if(!await directParticipantsEligible(this.db,pair,client))throw new ForbiddenException('Direct conversation is unavailable');
-    if((await client.query('SELECT 1 FROM chat_blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)',pair)).rows.length)throw new ForbiddenException('Direct messaging is blocked');
-    let row=(await client.query('SELECT * FROM chat_conversations WHERE direct_key=$1',[key])).rows[0];
-    const created=!row;
-    if(!row){row=(await client.query(`INSERT INTO chat_conversations(conversation_type,direct_key,is_group,created_by,title) VALUES('DIRECT',$1,false,$2,'Private conversation') RETURNING *`,[key,user.id])).rows[0];}
-    for(const id of pair) await client.query(`INSERT INTO chat_participants(conversation_id,user_id) VALUES($1,$2) ON CONFLICT(conversation_id,user_id) DO UPDATE SET left_at=CASE WHEN chat_participants.user_id=$3 THEN NULL ELSE chat_participants.left_at END`,[row.id,id,user.id]);
-    if(created) await this.audit.recordAuditIntent({action:'CHAT_CONVERSATION_CREATED',entityType:'chat_conversation',entityId:row.id,actorId:user.id},client);
-    return {id:row.id,type:'DIRECT',title:row.title,isParticipant:true};
-   });
+   return this.db.transaction(client => this.openDirectConversation(user.id, target.account_id, client));
   }
   if(body.type!=='FAMILY_BRANCH'||body.personId)throw new BadRequestException('Choose DIRECT or FAMILY_BRANCH');
   const branch=uuid(body.branchId,'branch');branchAccess(user,branch);
@@ -79,6 +78,55 @@ export class ChatService {
    else await this.audit.recordAuditIntent({action:'CHAT_CONVERSATION_CREATED',entityType:'chat_conversation',entityId:row.id,actorId:user.id},client);
    return {id:row.id,type:'FAMILY_BRANCH',title:row.title,isParticipant:true,version:row.version};
   });
+ }
+
+ async openEventOrganizerChat(eventId: string, user: AuthenticatedUser) {
+  member(user);
+  const id = uuid(eventId, 'event');
+  return this.db.transaction(async client => {
+   // Use the event lock shared by RSVP, edits, cancellation and audience updates.
+   await client.query('SELECT id FROM calendar_events WHERE id=$1 FOR UPDATE', [id]);
+   const event = (await client.query<{ host_user_id: string }>(`SELECT e.host_user_id FROM calendar_events e
+     JOIN user_accounts u ON u.id=$2
+     JOIN event_invitations i ON i.event_id=e.id AND i.invited_user_id=u.id
+     WHERE e.id=$1 AND e.lifecycle_state='ACTIVE' AND e.host_user_id<>u.id
+       AND i.revoked_at IS NULL AND i.rsvp_status<>'DECLINED' AND ${eventVisibility()}`, [id, user.id])).rows[0];
+   if (!event) throw new NotFoundException('Organizer conversation is unavailable');
+   return this.openDirectConversation(user.id, event.host_user_id, client, async () => {
+    const organizer = (await client.query<{ person_id: string }>('SELECT person_id FROM user_accounts WHERE id=$1', [event.host_user_id])).rows[0];
+    const viewer = (await client.query<{ person_id: string }>('SELECT person_id FROM user_accounts WHERE id=$1', [user.id])).rows[0];
+    if (!organizer?.person_id || !viewer?.person_id || !await this.genealogy.canSeeContactRecord(organizer.person_id, {
+     userId: user.id, personId: viewer.person_id, roles: user.roles, roleAssignments: user.roleAssignments,
+     branchIds: user.branchIds, isVerifiedMember: true,
+    }, client)) throw new ForbiddenException('Organizer conversation is unavailable');
+   });
+  });
+ }
+
+ private async openDirectConversation(userId: string, targetId: string, client: PoolClient, checkContact?: () => Promise<void>) {
+  const pair = [userId, targetId].sort();
+  const key = pair.join(':');
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`chat:${key}`]);
+  if (!await directParticipantsEligible(this.db, pair, client)) throw new ForbiddenException('Direct conversation is unavailable');
+  if (checkContact) await checkContact();
+  const blocks = await client.query('SELECT 1 FROM chat_blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)', pair);
+  if (blocks.rows.length) throw new ForbiddenException('Direct messaging is blocked');
+  let conversation = (await client.query('SELECT * FROM chat_conversations WHERE direct_key=$1', [key])).rows[0];
+  const created = !conversation;
+  if (created) {
+   conversation = (await client.query(`INSERT INTO chat_conversations(conversation_type,direct_key,is_group,created_by,title)
+     VALUES('DIRECT',$1,false,$2,'Private conversation') RETURNING *`, [key, userId])).rows[0];
+  }
+  for (const participant of pair) {
+   await client.query(`INSERT INTO chat_participants(conversation_id,user_id) VALUES($1,$2)
+     ON CONFLICT(conversation_id,user_id) DO UPDATE SET left_at=CASE WHEN chat_participants.user_id=$3
+       THEN NULL ELSE chat_participants.left_at END`, [conversation.id, participant, userId]);
+  }
+  if (created) {
+   await this.audit.recordAuditIntent({ action: 'CHAT_CONVERSATION_CREATED', entityType: 'chat_conversation',
+     entityId: conversation.id, actorId: userId }, client);
+  }
+  return { id: conversation.id, type: 'DIRECT', title: conversation.title, isParticipant: true };
  }
  async join(id:string,user:AuthenticatedUser) {
   member(user);uuid(id);

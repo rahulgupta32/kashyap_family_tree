@@ -850,12 +850,17 @@ export class GenealogyService {
     if (mem) mem.isArchived = true;
   }
 
-  private async withVerifiedFamily(viewer?: ViewerContext): Promise<ViewerContext | undefined> {
+  private async withVerifiedFamily(viewer?: ViewerContext, client?: PoolClient): Promise<ViewerContext | undefined> {
     if (!viewer?.personId) return viewer;
     return {
       ...viewer,
-      verifiedFamilyPersonIds: await this.linkRepo!.getVerifiedImmediateFamilyIds(viewer.personId),
+      verifiedFamilyPersonIds: await this.linkRepo!.getVerifiedImmediateFamilyIds(viewer.personId, client),
     };
+  }
+
+  async canSeeContactRecord(personId: string, viewer: ViewerContext, client: PoolClient): Promise<boolean> {
+    const person = await this.personRepo!.findById(personId, false, client);
+    return !!person && this.privacyEngine!.isRecordVisible(person, await this.withVerifiedFamily(viewer, client));
   }
 
   async getPersonById(id: string, viewer?: ViewerContext): Promise<PersonDetailDto> {

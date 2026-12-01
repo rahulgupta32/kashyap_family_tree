@@ -21,11 +21,17 @@ export function eventVisibility(e = 'e', u = 'u'): string {
 
 export function calendarNoticeEligibility(nr = 'nr', o = 'o', e = 'e', u = 'u'): string {
   return `${nr}.event_version=${e}.version AND ${eventVisibility(e,u)}
+    AND (${o}.action<>'CALENDAR_EVENT_RSVP_CHANGED' OR ${u}.id=${e}.host_user_id)
     AND (${u}.id=${e}.host_user_id OR EXISTS(SELECT 1 FROM event_invitations ci
       WHERE ci.event_id=${e}.id AND ci.invited_user_id=${u}.id AND ci.revoked_at IS NULL))
     AND ((${o}.action='CALENDAR_EVENT_CANCELLED' AND ${e}.lifecycle_state='CANCELLED')
       OR (${o}.action<>'CALENDAR_EVENT_CANCELLED' AND ${e}.lifecycle_state='ACTIVE'))
-    AND (${o}.action<>'CALENDAR_EVENT_REMINDER_DUE' OR (${e}.starts_at>NOW() AND NOT EXISTS(
+    AND (${o}.action NOT IN ('CALENDAR_EVENT_REMINDER_DUE','CALENDAR_EVENT_DAY_REMINDER') OR
+      ((${o}.action<>'CALENDAR_EVENT_REMINDER_DUE' OR ${e}.starts_at>NOW()) AND NOT EXISTS(
       SELECT 1 FROM event_invitations declined WHERE declined.event_id=${e}.id AND declined.invited_user_id=${u}.id
         AND declined.rsvp_status='DECLINED' AND declined.revoked_at IS NULL)))`;
+}
+export function verifiedCalendarIdentity(alias = 'u'): string {
+  return `(${alias}.is_phone_verified OR EXISTS(SELECT 1 FROM account_email_identities email_identity
+    WHERE email_identity.user_id=${alias}.id AND email_identity.verified_at IS NOT NULL))`;
 }

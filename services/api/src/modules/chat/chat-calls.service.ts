@@ -5,6 +5,7 @@ import { DatabaseService } from '../../database/database.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import { allowedFields, uuid } from '../community/community-policy';
 import { ChatService } from './chat.service';
+import { directParticipantsEligible } from './direct-chat-safety';
 
 @Injectable()
 export class ChatCallsService {
@@ -12,8 +13,8 @@ export class ChatCallsService {
     private readonly media: ChatMediaService = new ChatMediaService()) {}
 
   private async reconcile(client: PoolClient, id: string) {
-    await client.query(`
-      DELETE FROM chat_call_participants p USING chat_calls c
+    const stale = (await client.query<{ user_id: string }>(`
+      SELECT DISTINCT p.user_id FROM chat_call_participants p JOIN chat_calls c ON c.id=p.call_id
       WHERE p.call_id=c.id AND c.conversation_id=$1 AND c.state IN ('RINGING','ACTIVE')
       AND NOT EXISTS (
         SELECT 1 FROM chat_participants m JOIN user_accounts u ON u.id=m.user_id
@@ -24,7 +25,15 @@ export class ChatCallsService {
           AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id=u.id
             AND r.role NOT IN ('GUEST','REGISTERED_USER')
             AND (chat.branch_id IS NULL OR r.branch_id=chat.branch_id OR r.role IN ('SUPER_ADMIN','CENTRAL_ADMIN')))
-      )`, [id]);
+      )`, [id])).rows;
+    // Revoke before deleting: the provider lookup needs the still-persisted participant.
+    // If removal fails, retain the transaction state so reconciliation can retry safely.
+    for (const participant of stale) await this.media.revoke(client, id, participant.user_id);
+    if (stale.length) {
+      await client.query(`DELETE FROM chat_call_participants p USING chat_calls c
+        WHERE p.call_id=c.id AND c.conversation_id=$1 AND c.state IN ('RINGING','ACTIVE')
+          AND p.user_id=ANY($2::uuid[])`, [id, stale.map(participant => participant.user_id)]);
+    }
     await client.query(`UPDATE chat_calls c SET state=CASE
       WHEN c.state='RINGING' AND c.ring_until<=now() THEN 'MISSED' ELSE 'ENDED' END
       WHERE c.conversation_id=$1 AND c.state IN ('RINGING','ACTIVE')
@@ -41,10 +50,19 @@ export class ChatCallsService {
     const limit = Number(process.env.CHAT_CALL_PARTICIPANT_LIMIT ?? '6');
     if (!Number.isInteger(limit) || limit < 2 || limit > 50) throw new ConflictException('Invalid call participant configuration');
 
-    return this.db.transaction(async client => {
-      const conversation = await this.chat.access(conversationId, user, client);
+    const result = await this.db.transaction(async client => {
+      const conversation = await this.chat.lockForCallReconciliation(conversationId, user, client);
       const direct = conversation.conversation_type === 'DIRECT';
       await this.reconcile(client, conversationId);
+      if (direct && !await directParticipantsEligible(this.db, conversationId, client)) {
+        // Commit cleanup before returning the ordinary access denial. Throwing
+        // inside the transaction would restore the stale participant rows.
+        await this.media.revoke(client, conversationId);
+        await client.query(`DELETE FROM chat_call_participants p USING chat_calls c
+          WHERE p.call_id=c.id AND c.conversation_id=$1 AND c.state IN ('RINGING','ACTIVE')`, [conversationId]);
+        await client.query("UPDATE chat_calls SET state='ENDED' WHERE conversation_id=$1 AND state IN ('RINGING','ACTIVE')", [conversationId]);
+        return { unavailable: true as const };
+      }
       if (direct && (await client.query(`SELECT 1 FROM chat_blocks b
         JOIN chat_participants other ON other.conversation_id=$1 AND other.user_id<>$2
         WHERE (b.blocker_id=$2 AND b.blocked_id=other.user_id)
@@ -113,6 +131,8 @@ export class ChatCallsService {
         startedByMe: call.caller_id === user.id, ringUntil: call.ring_until,
         joined: participants.some(p => p.user_id === user.id), participantCount: participants.length } };
     });
+    if ('unavailable' in result) throw new ForbiddenException('Direct conversation is unavailable');
+    return result;
   }
 
   private async join(client: PoolClient, callId: string, userId: string) {

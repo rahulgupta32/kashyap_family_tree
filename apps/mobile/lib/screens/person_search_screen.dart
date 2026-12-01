@@ -23,6 +23,7 @@ import 'notification_inbox_screen.dart';
 import 'official_notices_screen.dart';
 import 'follow_manager_screen.dart';
 import 'authenticator_screen.dart';
+import 'person_invitation_screen.dart';
 
 class PersonSearchScreen extends StatefulWidget {
   final GenealogyApiService apiService;
@@ -30,6 +31,7 @@ class PersonSearchScreen extends StatefulWidget {
   final Future<void> Function()? onSignOut;
   final Future<bool> Function()? onEnablePush;
   final Future<void> Function()? onDisablePush;
+  final bool findFamilyOnOpen;
 
   const PersonSearchScreen(
       {super.key,
@@ -37,6 +39,7 @@ class PersonSearchScreen extends StatefulWidget {
       this.onSignIn,
       this.onSignOut,
       this.onEnablePush,
+      this.findFamilyOnOpen = false,
       this.onDisablePush});
 
   @override
@@ -56,6 +59,7 @@ class _PersonSearchScreenState extends State<PersonSearchScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.findFamilyOnOpen) { _tab = 1; }
     _performSearch('');
   }
 
@@ -477,6 +481,16 @@ class _PersonSearchScreenState extends State<PersonSearchScreen> {
         CalendarEventsScreen(apiService: widget.apiService)));
   }
 
+  Future<void> _acceptFamilyInvitation() async {
+    final session = widget.apiService.pushSessionGeneration;
+    final linked = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => PersonInvitationScreen(api: widget.apiService),
+    ));
+    if (linked == true && mounted && widget.apiService.pushSessionGeneration == session) {
+      setState(() => _tab = 4);
+    }
+  }
+
   Widget _tabBody() {
     if (_tab == 2) {
       return CommunityScreen(key: const ValueKey('reels-tab'),
@@ -497,7 +511,13 @@ class _PersonSearchScreenState extends State<PersonSearchScreen> {
     return ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
         children: [
-          if (_tab == 1)
+          if (_tab == 1 && widget.findFamilyOnOpen) ...[
+            const HeritageHeading('परिवार खोज्नुहोस् · Find my family',
+              subtitle: 'Search for your family record and request a review, or enter a code from an authorized reviewer.'),
+            OutlinedButton.icon(onPressed: _acceptFamilyInvitation,
+              icon: const Icon(Icons.link), label: const Text('निमन्त्रणा कोड · Use invitation code')),
+          ],
+          if (_tab == 1 && !widget.findFamilyOnOpen)
             const HeritageHeading('Explore your family tree',
                 subtitle:
                     'रुख सुरु गर्न व्यक्ति छान्नुहोस्। (Choose a person to start.)',

@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '../../../context/auth-context';
 import { ApiClient } from '../../../lib/api-client';
+import { PersonInvitationPanel } from '../../../components/person-invitation-panel';
 import {
   PersonDetailDto,
   Gender,
@@ -12,6 +13,7 @@ import {
   PrivacyVisibility,
   ParentType,
   SpouseStatus,
+  Role,
 } from '@kashyap/contracts';
 
 export default function PersonProfilePage() {
@@ -333,6 +335,11 @@ export default function PersonProfilePage() {
           </button>
         </div>
       </div>
+
+      {token && user && person.id === id && person.branchId && !person.isClaimed && !person.isArchived &&
+        person.livingStatus === LivingStatus.LIVING && user.roles.some(role =>
+          role === Role.SUPER_ADMIN || role === Role.BRANCH_ADMIN || role === Role.BRANCH_VERIFIER) &&
+        <PersonInvitationPanel key={`${user.id}:${id}:${token}`} personId={id} accessToken={token} />}
 
       {/* Info Cards Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

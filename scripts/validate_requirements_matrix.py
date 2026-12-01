@@ -171,10 +171,10 @@ def supplement_rows():
                 'production_evidence': 'Exact applicable control, source-bound acceptance and required named authority approval; prose inventory alone cannot close any release gate.',
             })
     for path in sorted((ROOT / 'docs/architecture/ADR').glob('*.md')):
-        text = path.read_text()
+        text = path.read_text(encoding='utf-8')
         out.append({
             'record_id': path.stem, 'frozen_id': path.stem.split('-')[0] + '-' + path.stem.split('-')[1],
-            'source_document': str(path.relative_to(ROOT)), 'source_location': 'Complete accepted ADR; higher frozen specification/privacy controls prevail',
+            'source_document': path.relative_to(ROOT).as_posix(), 'source_location': 'Complete accepted ADR; higher frozen specification/privacy controls prevail',
             'table_header': '[]', 'frozen_cells': json.dumps([text], ensure_ascii=False),
             'classification': CLASSES[2],
             'implementation_and_test_context': 'Architecture choice present in source; ADR performance/operations assertions are not measured acceptance. Relevant module paths and reports provide bounded context.',
@@ -417,7 +417,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--generate', action='store_true')
     args = parser.parse_args()
-    config = json.loads((CONTROL / 'requirements_matrix_review.json').read_text())
+    config = json.loads((CONTROL / 'requirements_matrix_review.json').read_text(encoding='utf-8'))
     generated, reqs, cases, controls = outputs(config)
     validate(config, reqs, cases, controls)
     if args.generate:

@@ -5,6 +5,7 @@ import { DatabaseService } from '../../database/database.service';
 import { AuditOutboxRepository } from '../../database/repositories/audit-outbox.repository';
 import { allowedFields, uuid } from '../community/community-policy';
 import { EventAudienceScope, GenealogyAudienceSelection } from '@kashyap/contracts';
+import { verifiedCalendarIdentity } from './calendar-eligibility';
 
 const visible="p.is_archived=FALSE AND p.is_minor_protected=FALSE AND p.profile_visibility IN ('PUBLIC','VERIFIED_COMMUNITY')";
 
@@ -29,7 +30,7 @@ export class CalendarAudienceService {
  private async member(userId:string,tx:any){
   const u=(await tx.query(`SELECT u.id,ARRAY(SELECT role FROM user_roles WHERE user_id=u.id ORDER BY role,branch_id) roles,
    ARRAY(SELECT role||':'||COALESCE(branch_id::text,'') FROM user_roles WHERE user_id=u.id ORDER BY role,branch_id) role_assignments
-   FROM user_accounts u WHERE u.id=$1 AND u.is_active=TRUE AND u.is_phone_verified=TRUE AND u.is_suspended=FALSE AND u.deleted_at IS NULL`,[userId])).rows[0];
+   FROM user_accounts u WHERE u.id=$1 AND u.is_active=TRUE AND ${verifiedCalendarIdentity()} AND u.is_suspended=FALSE AND u.deleted_at IS NULL`,[userId])).rows[0];
   if(!u||!u.roles.some((r:string)=>!['GUEST','REGISTERED_USER'].includes(r)))throw new ForbiddenException('Verified membership required');return u;
  }
  private async scope(userId:string,branchId:string|null,tx:any){
@@ -75,7 +76,7 @@ export class CalendarAudienceService {
    FROM user_accounts u JOIN persons p ON p.id=u.person_id
    LEFT JOIN LATERAL(SELECT full_name FROM person_names WHERE person_id=p.id ORDER BY is_primary DESC,id LIMIT 1)n ON TRUE
    WHERE p.id=ANY($1::uuid[]) AND ${visible} AND p.is_claimed=TRUE AND p.claimed_user_id=u.id
-    AND u.is_active=TRUE AND u.is_phone_verified=TRUE AND u.is_suspended=FALSE AND u.deleted_at IS NULL
+    AND u.is_active=TRUE AND ${verifiedCalendarIdentity()} AND u.is_suspended=FALSE AND u.deleted_at IS NULL
     AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id AND r.role NOT IN ('GUEST','REGISTERED_USER'))
     AND ($2::text<>'BRANCH' OR EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id AND r.branch_id=$3 AND r.role NOT IN ('GUEST','REGISTERED_USER')))
     AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id AND (r.branch_id=$4 OR r.role IN ('SUPER_ADMIN','CENTRAL_ADMIN')) AND r.role NOT IN ('GUEST','REGISTERED_USER')))

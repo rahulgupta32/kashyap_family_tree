@@ -15,7 +15,9 @@ import {
   Logger,
   Inject,
   Optional,
+  ConflictException,
 } from '@nestjs/common';
+import { readPersonalProfile, validatePersonalProfile } from './profile-onboarding';
 import { DatabaseService } from '../../database/database.service';
 import { PersonRepository } from '../../database/repositories/person.repository';
 import { BranchRepository } from '../../database/repositories/branch.repository';
@@ -99,6 +101,9 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
     }));
 
     let personDetail: any = null;
+    const accountProfile = typeof user.unlinked_profile === 'string'
+      ? JSON.parse(user.unlinked_profile) : (user.unlinked_profile || {});
+    const personalProfile = readPersonalProfile(accountProfile.personalProfile);
     let personDobVisibility: string | undefined;
     if (user.person_id) {
       let person = await this.personRepo.findById(user.person_id, false, client);
@@ -136,8 +141,8 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
         ? JSON.parse(user.unlinked_profile)
         : (user.unlinked_profile || {});
       personDetail = {
-        primaryNameNepali: rawUnlinked.primaryNameNepali || '',
-        primaryNameEnglish: rawUnlinked.primaryNameEnglish || '',
+        primaryNameNepali: personalProfile?.nameLanguage === 'ne' ? personalProfile.fullName : rawUnlinked.primaryNameNepali || '',
+        primaryNameEnglish: personalProfile?.nameLanguage === 'en' ? personalProfile.fullName : rawUnlinked.primaryNameEnglish || '',
         currentAddress: rawUnlinked.currentAddress || rawUnlinked.current_address || '',
         current_address: rawUnlinked.currentAddress || rawUnlinked.current_address || '',
         occupation: rawUnlinked.occupation || '',
@@ -177,6 +182,8 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
       isVerified: true,
       isPhoneVerified: user.is_phone_verified,
       personId: user.person_id || undefined,
+      personalProfile: personalProfile || undefined,
+      onboarding: { required: !user.person_id && !personalProfile, completed: !!user.person_id || !!personalProfile, familyStatus: user.person_id ? 'LINKED' as const : 'UNLINKED' as const },
       avatarAssetId: (user as any).avatar_asset_id || undefined,
       avatarUrl,
       roles: roles.length > 0 ? roles : [Role.REGISTERED_USER],
@@ -188,6 +195,29 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
       createdAt: user.created_at ? new Date(user.created_at).toISOString() : new Date().toISOString(),
       updatedAt: user.updated_at ? new Date(user.updated_at).toISOString() : new Date().toISOString(),
     };
+  }
+
+  async completePersonalProfile(userId: string, body: unknown) {
+    const profile = validatePersonalProfile(body);
+    return this.db.transaction(async client => {
+      const result = await client.query('SELECT * FROM user_accounts WHERE id = $1 FOR UPDATE', [userId]);
+      const user = result.rows[0];
+      if (!user) throw new NotFoundException('User account not found');
+      if (!user.is_active || user.is_suspended || user.deleted_at) throw new ForbiddenException('Account is not active');
+      if (user.person_id) throw new ConflictException('Linked genealogy details require the governed correction workflow');
+      const current = typeof user.unlinked_profile === 'string' ? JSON.parse(user.unlinked_profile) : (user.unlinked_profile || {});
+      const previousProfile = readPersonalProfile(current.personalProfile);
+      if (JSON.stringify(previousProfile) !== JSON.stringify(profile)) {
+        await client.query('UPDATE user_accounts SET unlinked_profile = $1, updated_at = NOW() WHERE id = $2', [JSON.stringify({ ...current, personalProfile: profile }), userId]);
+        await this.auditOutboxRepo.recordAuditIntent({
+          action: 'PERSONAL_PROFILE_COMPLETED', entityType: 'USER_ACCOUNT', entityId: userId,
+          actorId: userId, actorRole: 'MEMBER',
+          oldValue: { completed: !!previousProfile },
+          newValue: { completed: true, sourceCalendar: profile.birthDate.calendar },
+        }, client);
+      }
+      return this.getMe(userId, client);
+    });
   }
 
   async updateProfile(userId: string, dto: any) {

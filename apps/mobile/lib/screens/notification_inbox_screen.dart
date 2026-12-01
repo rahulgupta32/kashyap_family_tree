@@ -6,6 +6,7 @@ import 'chat_screen.dart';
 import 'my_change_requests_screen.dart';
 import 'community_screen.dart';
 import 'calendar_events_screen.dart';
+import 'calendar_event_detail_screen.dart';
 import 'person_search_screen.dart';
 import 'official_notices_screen.dart';
 
@@ -47,7 +48,13 @@ class _NotificationInboxScreenState extends State<NotificationInboxScreen> {
       final target=notice['destination'];
       if(target=='/community'){await Navigator.push(context,MaterialPageRoute(builder:(_)=>CommunityScreen(apiService:widget.apiService)));}
       else if(target=='/chat'){await Navigator.push(context,MaterialPageRoute(builder:(_)=>ChatScreen(apiService:widget.apiService)));}
-      else if(target=='/calendar'){await Navigator.push(context,MaterialPageRoute(builder:(_)=>CalendarEventsScreen(apiService:widget.apiService)));}
+      else if(target=='/calendar'){
+        final eventId=notice['calendarEventId'];
+        final validId=eventId is String&&RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$').hasMatch(eventId);
+        await Navigator.push(context,MaterialPageRoute(builder:(_)=>validId
+          ?CalendarEventDetailScreen(api:widget.apiService,eventId:eventId)
+          :CalendarEventsScreen(apiService:widget.apiService)));
+      }
       else if(target=='/broadcasts'){await Navigator.push(context,MaterialPageRoute(builder:(_)=>OfficialNoticesScreen(
         apiService:widget.apiService, initialNoticeId:notice['broadcastId'] is String?notice['broadcastId'] as String:null)));}
       else if(target=='/change-requests'){await Navigator.push(context,MaterialPageRoute(builder:(_)=>MyChangeRequestsScreen(api:widget.apiService)));}

@@ -18,6 +18,7 @@ import {
 import { Response } from 'express';
 import {
   UpdateProfileDto,
+  CompletePersonalProfileDto,
   PrivacySettingsDto,
   NotificationPreferencesDto,
   UserSessionDto,
@@ -45,9 +46,17 @@ export class ProfileController {
   acknowledgePolicy(@CurrentUser() user:AuthenticatedUser,@Body() body:any){return this.policies.accept(user.id,body);}
 
   @Get(['', 'me'])
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(JwtAuthGuard)
   async getMe(@CurrentUser() user: AuthenticatedUser): Promise<UserProfileDetailDto> {
     return this.profileService.getMe(user.id);
+  }
+
+  @Post('onboarding')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(JwtAuthGuard)
+  completePersonalProfile(@CurrentUser() user: AuthenticatedUser, @Body() body: CompletePersonalProfileDto) {
+    return this.profileService.completePersonalProfile(user.id, body);
   }
 
   @Patch(['profile', ''])

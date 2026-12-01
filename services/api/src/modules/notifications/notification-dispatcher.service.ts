@@ -6,6 +6,7 @@ import { NotificationInboxService } from './notification-inbox.service';
 import { NotificationFollowsService } from './notification-follows.service';
 import { broadcastEligibility } from './broadcast-eligibility';
 import { calendarNoticeEligibility } from '../calendar/calendar-eligibility';
+import { calendarPushResumeAt } from '../calendar/calendar-notification-time';
 import { communityNoticeEligibility } from '../community/community-notice-eligibility';
 import { claimDisputeNotice, notificationCategoryEnabled } from './notification-policy';
 import { notificationGatewayUrl } from './notification-gateway.policy';
@@ -17,12 +18,15 @@ import { directParticipantsEligible } from '../chat/direct-chat-safety';
 // Never persist/log external exception text: providers may echo credentials or private payloads.
 const DELIVERY_FAILURE = 'NOTIFICATION_DELIVERY_UNAVAILABLE';
 class NotificationLeaseLost extends Error {}
+class CalendarPushDeferred extends Error {
+  constructor(readonly resumeAt:Date){super('CALENDAR_PUSH_QUIET_HOURS');}
+}
 
 export interface NotificationDispatchResult {
   outboxId: string;
   recipientUserId: string;
   channel: 'PUSH' | 'SMS' | 'EMAIL';
-  status: 'SENT' | 'FAILED' | 'SKIPPED' | 'SIMULATED' | 'RECONCILIATION_REQUIRED';
+  status: 'SENT' | 'FAILED' | 'SKIPPED' | 'SIMULATED' | 'RECONCILIATION_REQUIRED' | 'PENDING';
   error?: string;
 }
 
@@ -200,7 +204,7 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
       if (record.actor_id && !recipientUserIds.includes(record.actor_id)) {
         recipientUserIds.push(record.actor_id);
       }
-    } else if (['CALENDAR_EVENT_CREATED','CALENDAR_EVENT_UPDATED','CALENDAR_EVENT_CANCELLED','CALENDAR_EVENT_REMINDER_DUE'].includes(action)) {
+    } else if (['CALENDAR_EVENT_CREATED','CALENDAR_EVENT_UPDATED','CALENDAR_EVENT_CANCELLED','CALENDAR_EVENT_REMINDER_DUE','CALENDAR_EVENT_RSVP_CHANGED','CALENDAR_EVENT_DAY_REMINDER'].includes(action)) {
       const recipients=await this.db.query(`SELECT u.id FROM calendar_notification_recipients nr
         JOIN audit_outbox o ON o.id=nr.outbox_id JOIN calendar_events e ON e.id=nr.event_id
         JOIN user_accounts u ON u.id=nr.user_id WHERE nr.outbox_id=$1 AND ${calendarNoticeEligibility()}`, [record.id]);
@@ -267,6 +271,7 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
       if (prefs.email_enabled) channels.push('EMAIL');
 
       for (const channel of channels) {
+        let dispatchId:string|undefined;
         try {
           // Atomic job creation with deduplication constraint on (outbox_id, recipient_user_id, channel)
           const insRes = await this.db.query(
@@ -289,7 +294,7 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
             continue;
           }
 
-          const dispatchId = insRes.rows[0].id;
+          dispatchId = insRes.rows[0].id;
 
           // Perform delivery
           const providerOutcome = await this.deliverNotification(channel, userId, payload, dispatchId);
@@ -310,6 +315,11 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
             status: (persistedStatus ?? finalStatus) as NotificationDispatchResult['status'],
           });
         } catch (err: any) {
+          if(err instanceof CalendarPushDeferred&&dispatchId){
+            const deferred=await this.deferCalendarPush(dispatchId,err.resumeAt);
+            results.push({outboxId:record.id,recipientUserId:userId,channel,status:deferred?'PENDING':'SKIPPED'});
+            continue;
+          }
           this.logger.warn(DELIVERY_FAILURE);
           const finalized = await this.db.query(
             `UPDATE notification_dispatches 
@@ -382,6 +392,7 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
         retried += finalized.rows.length;
       } catch (err: any) {
         if (err instanceof NotificationLeaseLost) continue;
+        if(err instanceof CalendarPushDeferred){await this.deferCalendarPush(job.id,err.resumeAt,claimId);continue;}
         const newRetryCount = (job.retry_count || 0) + 1;
         const backoffSec = Math.min(Math.pow(2, newRetryCount), 300);
         await this.db.query(
@@ -403,6 +414,17 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
       WHERE id=$1 AND worker_id=$2 AND delivery_status='PROCESSING'
         AND lease_expires_at>clock_timestamp()`, [dispatchId, owner]);
     if (!current.rows.length) throw new NotificationLeaseLost();
+  }
+
+  private async deferCalendarPush(dispatchId:string,resumeAt:Date,owner?:string){
+    // Quiet hours are scheduling, not a failed provider attempt. Retain the job
+    // and retry budget; the ordinary worker rechecks authority at 07:00 Nepal.
+    const deferred=await this.db.query(`UPDATE notification_dispatches SET delivery_status='PENDING',next_retry_at=$2,
+      worker_id=NULL,lease_expires_at=NULL,dispatched_at=NULL,error_message=NULL
+      WHERE id=$1 AND (($3::text IS NULL AND delivery_status='PENDING' AND worker_id IS NULL)
+        OR ($3::text IS NOT NULL AND worker_id=$3 AND delivery_status='PROCESSING' AND lease_expires_at>clock_timestamp()))
+      RETURNING id`,[dispatchId,resumeAt.toISOString(),owner??null]);
+    return deferred.rows.length===1;
   }
 
   private deliveryStatus(outcome: any): NotificationDispatchResult['status'] {
@@ -429,12 +451,22 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
         JOIN user_accounts u ON u.id=$2 WHERE o.id=$1 AND ${communityNoticeEligibility()}`,[payload.outboxId,userId]);
       if(!allowed.rows.length)return {status:'SKIPPED',reason:'Community decision or access changed'};
     }
-    if (['CALENDAR_EVENT_CREATED','CALENDAR_EVENT_UPDATED','CALENDAR_EVENT_CANCELLED','CALENDAR_EVENT_REMINDER_DUE'].includes(payload.action)) {
-      const eligible=await this.db.query(`SELECT 1 FROM calendar_notification_recipients nr
+    if (['CALENDAR_EVENT_CREATED','CALENDAR_EVENT_UPDATED','CALENDAR_EVENT_CANCELLED','CALENDAR_EVENT_REMINDER_DUE','CALENDAR_EVENT_RSVP_CHANGED','CALENDAR_EVENT_DAY_REMINDER'].includes(payload.action)) {
+      const eligible=await this.db.query(`SELECT nr.suppress_push,
+        ((e.starts_at AT TIME ZONE 'Asia/Kathmandu')::date=(clock_timestamp() AT TIME ZONE 'Asia/Kathmandu')::date) AS event_day_current
+        FROM calendar_notification_recipients nr
         JOIN audit_outbox o ON o.id=nr.outbox_id JOIN calendar_events e ON e.id=nr.event_id
         JOIN user_accounts u ON u.id=nr.user_id WHERE nr.outbox_id=$1 AND nr.user_id=$2 AND ${calendarNoticeEligibility()}`,
         [payload.outboxId,userId]);
       if(!eligible.rows.length)return {status:'SKIPPED',reason:'Event access or revision revoked'};
+      if(payload.action==='CALENDAR_EVENT_DAY_REMINDER'&&eligible.rows[0].event_day_current===false)return {status:'SKIPPED',reason:'Event day has elapsed'};
+      if(channel==='PUSH'){
+        if(eligible.rows[0].suppress_push)return {status:'SKIPPED',reason:'Coalesced with publication push'};
+        // The provider's per-device callback repeats authorization, while each
+        // initial/recovered provider planning attempt observes the quiet window.
+        const resume=eligibilityOnly?null:calendarPushResumeAt(new Date(Date.now()));
+        if(resume)throw new CalendarPushDeferred(resume);
+      }
     }
     if (payload.action === 'CHAT_MESSAGE_CREATED') {
       const eligible = await this.db.query(`SELECT c.id AS conversation_id,c.conversation_type FROM chat_messages m
@@ -566,7 +598,9 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
          WHERE id IN (
            SELECT id FROM notification_dispatches
            WHERE (delivery_status = 'PROCESSING' AND lease_expires_at < clock_timestamp())
-              OR (delivery_status = 'PENDING' AND created_at < clock_timestamp() - INTERVAL '2 minutes' AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()))
+              OR (delivery_status = 'PENDING' AND (next_retry_at IS NULL OR next_retry_at<=clock_timestamp())
+                AND (next_retry_at IS NOT NULL OR created_at < clock_timestamp() - INTERVAL '2 minutes')
+                AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()))
            ORDER BY created_at ASC,id
            LIMIT 1
            FOR UPDATE SKIP LOCKED
@@ -589,6 +623,7 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
         recovered += finalized.rows.length;
       } catch (err: any) {
         if (err instanceof NotificationLeaseLost) continue;
+        if(err instanceof CalendarPushDeferred){await this.deferCalendarPush(job.id,err.resumeAt,claimId);continue;}
         const nextRetry = (job.retry_count || 0) + 1;
         const backoffSec = Math.min(Math.pow(2, nextRetry), 300);
         await this.db.query(
@@ -647,7 +682,10 @@ export class NotificationDispatcherService implements OnModuleInit, OnModuleDest
       case 'CALENDAR_EVENT_CANCELLED':
         return 'कार्यक्रम रद्द भएको छ। (An event was cancelled)';
       case 'CALENDAR_EVENT_REMINDER_DUE':
+      case 'CALENDAR_EVENT_DAY_REMINDER':
         return 'कार्यक्रमको सम्झना उपलब्ध छ। (An event reminder is available)';
+      case 'CALENDAR_EVENT_RSVP_CHANGED':
+        return 'कार्यक्रमको उपस्थितिसम्बन्धी जवाफ अपडेट भएको छ। (An event attendance response was updated)';
       case 'CALENDAR_EVENT_CREATED':
         return 'नयाँ सांस्कृतिक/पारिवारिक कार्यक्रम थपिएको छ। (New calendar event added)';
       default:

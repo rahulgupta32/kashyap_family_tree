@@ -936,6 +936,28 @@ class GenealogyApiService {
     return json.decode(response.body) as Map<String, dynamic>;
   }
 
+  Future<Map<String, dynamic>> completePersonalProfile({
+    required String fullName,
+    required String nameLanguage,
+    required String calendar,
+    required String birthDate,
+    String? fatherName,
+    String? motherName,
+  }) async {
+    final result = await requestJson('/profile/onboarding', method: 'POST', data: {
+      'fullName': fullName,
+      'nameLanguage': nameLanguage,
+      'birthDate': {'calendar': calendar, 'value': birthDate},
+      if (fatherName != null && fatherName.isNotEmpty) 'fatherName': fatherName,
+      if (motherName != null && motherName.isNotEmpty) 'motherName': motherName,
+    });
+    if (result is! Map || result['onboarding'] is! Map ||
+        result['onboarding']['completed'] != true) {
+      throw const FormatException('Profile save was not confirmed');
+    }
+    return Map<String, dynamic>.from(result);
+  }
+
   Future<Map<String,dynamic>> profilePhotoRequest(String path,String owner,{String method='GET',Map<String,dynamic>? data}) async {
     final response=await _send(method,Uri.parse('$baseUrl/profile$path'),boundAccountId:owner,body:data==null?null:json.encode(data));
     final result=json.decode(response.body);

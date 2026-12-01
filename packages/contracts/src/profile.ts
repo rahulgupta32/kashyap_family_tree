@@ -5,6 +5,15 @@
 import { Role } from './enums.js';
 import { PersonDetailDto } from './genealogy.js';
 
+/** Self-reported account data. It grants no canonical Person or family access. */
+export interface CompletePersonalProfileDto {
+  fullName: string;
+  nameLanguage: 'ne' | 'en';
+  birthDate: { calendar: 'AD' | 'BS'; value: string };
+  fatherName?: string;
+  motherName?: string;
+}
+
 export interface UpdateProfileDto {
   occupation?: string;
   education?: string;
@@ -46,6 +55,8 @@ export interface UserProfileDetailDto {
   phoneNumber: string;
   isPhoneVerified: boolean;
   personId?: string | null;
+  personalProfile?: CompletePersonalProfileDto;
+  onboarding?: { required: boolean; completed: boolean; familyStatus: 'UNLINKED' | 'LINKED' };
   roles: Role[];
   roleAssignments: Array<{ role: Role; branchId: string | null }>;
   person?: PersonDetailDto | null;

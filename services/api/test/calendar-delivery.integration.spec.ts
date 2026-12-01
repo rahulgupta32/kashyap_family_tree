@@ -83,6 +83,32 @@ describe('Versioned events, private invitations and durable reminder scheduling 
     expect((await db.query('SELECT * FROM calendar_notification_recipients WHERE event_id=$1',[first.id])).rows).toHaveLength(2);
     await request(app.getHttpServer()).post('/calendar').set(auth(host)).send(dto).expect(201).expect(r=>expect(r.body.id).toBe(first.id));
   });
+  it('opens one organizer conversation for a current invitee and checks existing chat restrictions', async () => {
+    const created = await calendar.createEvent(host.id, scheduled());
+    const open = (user: any) => request(app.getHttpServer()).post(`/chat/event-organizers/${created.id}`).set(auth(user));
+    await open(other).expect(404);
+    await open(host).expect(404);
+    const detail = await request(app.getHttpServer()).get(`/calendar/events/${created.id}`).set(auth(guest)).expect(200);
+    expect(detail.body.canMessageOrganizer).toBe(true);
+    const opened = await Promise.all([open(guest).expect(201), open(guest).expect(201)]);
+    expect(opened[0].body).toMatchObject({ id: opened[1].body.id, type: 'DIRECT', isParticipant: true });
+    expect(Object.keys(opened[0].body).sort()).toEqual(['id', 'isParticipant', 'title', 'type']);
+    await request(app.getHttpServer()).get(`/chat/conversations/${opened[0].body.id}/messages`).set(auth(other)).expect(404);
+
+    await db.query("UPDATE persons SET profile_visibility='PRIVATE' WHERE id=$1", [host.personId]);
+    try { await open(guest).expect(403); }
+    finally { await db.query("UPDATE persons SET profile_visibility='VERIFIED_COMMUNITY' WHERE id=$1", [host.personId]); }
+
+    await db.query('INSERT INTO chat_blocks(blocker_id,blocked_id) VALUES($1,$2)', [host.id, guest.id]);
+    try { await open(guest).expect(403); }
+    finally { await db.query('DELETE FROM chat_blocks WHERE blocker_id=$1 AND blocked_id=$2', [host.id, guest.id]); }
+
+    await request(app.getHttpServer()).post(`/calendar/events/${created.id}/rsvp`).set(auth(guest)).send({ response: 'DECLINED' }).expect(201);
+    await open(guest).expect(404);
+    await request(app.getHttpServer()).post(`/calendar/events/${created.id}/rsvp`).set(auth(guest)).send({ response: 'GOING' }).expect(201);
+    await db.query('UPDATE event_invitations SET revoked_at=NOW() WHERE event_id=$1 AND invited_user_id=$2', [created.id, guest.id]);
+    await open(guest).expect(404);
+  });
   it('isolates account identities and rejects a changed payload for an existing key',async()=>{
     const dto={...scheduled(),creationKey:randomUUID()};const first=await calendar.createEvent(host.id,dto);
     await request(app.getHttpServer()).post('/calendar/events').set(auth(host)).send({...dto,title:'Changed'}).expect(409);
@@ -200,12 +226,81 @@ describe('Versioned events, private invitations and durable reminder scheduling 
     expect((await calendar.getEvent(created.id,host)).version).toBe(2);
   });
   it('records RSVP counts for organizers without disclosing the recipient roster to invitees',async()=>{
+    expect((await calendar.getEvent(event.id,host)).rsvpCounts).toEqual({going:0,maybe:0,declined:0,awaiting:1});
     await request(app.getHttpServer()).post(`/calendar/events/${event.id}/rsvp`).set(auth(guest)).send({response:'GOING'}).expect(201);
     const hostDetail=(await request(app.getHttpServer()).get(`/calendar/events/${event.id}`).set(auth(host)).expect(200)).body;
     expect(hostDetail.rsvpCounts.going).toBe(1);
     const guestDetail=(await request(app.getHttpServer()).get(`/calendar/events/${event.id}`).set(auth(guest)).expect(200)).body;
     expect(guestDetail.rsvpCounts).toBeUndefined();expect(guestDetail.invitedUserIds).toBeUndefined();
+    const scoped = await calendar.createEvent(host.id,{...scheduled(),branchId:branch});
+    await db.query("INSERT INTO user_roles(user_id,role,branch_id) VALUES($1,'BRANCH_ADMIN',$2)",[guest.id,branch]);
+    try {
+      const manager = await calendar.getEvent(scoped.id,guest);
+      expect(manager.canManage).toBe(true);
+      expect(manager.rsvpCounts).toBeUndefined();
+    } finally {
+      await db.query("DELETE FROM user_roles WHERE user_id=$1 AND role='BRANCH_ADMIN' AND branch_id=$2",[guest.id,branch]);
+    }
     await request(app.getHttpServer()).post(`/calendar/events/${event.id}/rsvp`).set(auth(guest)).send({response:'INVALID'}).expect(400);
+  });
+  it('notifies only the organizer once per committed RSVP status change, including concurrent retries',async()=>{
+    const created=await calendar.createEvent(host.id,scheduled());
+    const reply=()=>request(app.getHttpServer()).post(`/calendar/events/${created.id}/rsvp`).set(auth(guest)).send({response:'GOING',note:'Fictional private attendance note'});
+    const attempts=await Promise.all([reply(),reply(),reply()]);
+    expect(attempts.map(r=>r.status)).toEqual([201,201,201]);
+    let notices=(await db.query("SELECT * FROM audit_outbox WHERE entity_id=$1 AND action='CALENDAR_EVENT_RSVP_CHANGED' ORDER BY created_at,id",[created.id])).rows;
+    expect(notices).toHaveLength(1);
+    expect(notices[0].actor_id).toBe(guest.id);
+    expect(notices[0].old_value).toEqual({response:'INVITED'});
+    expect(notices[0].new_value).toMatchObject({eventVersion:1,response:'GOING'});
+    expect(JSON.stringify(notices)).not.toContain('Fictional private attendance note');
+    expect((await db.query('SELECT user_id FROM calendar_notification_recipients WHERE outbox_id=$1',[notices[0].id])).rows).toEqual([{user_id:host.id}]);
+    await dispatcher.processRecord(notices[0]);await dispatcher.processRecord(notices[0]);
+    const hostNotice=(await inbox.list(host.id)).items.filter(n=>n.action==='CALENDAR_EVENT_RSVP_CHANGED');
+    expect(hostNotice).toHaveLength(1);expect(hostNotice[0]).toMatchObject({category:'EVENT',destination:'/calendar',calendarEventId:created.id});
+    expect(JSON.stringify(hostNotice)).not.toContain('Fictional private attendance note');
+    expect((await inbox.list(guest.id)).items.filter(n=>n.action==='CALENDAR_EVENT_RSVP_CHANGED')).toHaveLength(0);
+    expect((await inbox.list(other.id)).items.filter(n=>n.action==='CALENDAR_EVENT_RSVP_CHANGED')).toHaveLength(0);
+    await request(app.getHttpServer()).post(`/calendar/events/${created.id}/rsvp`).set(auth(guest)).send({response:'GOING',note:'Changed note only'}).expect(201);
+    expect((await db.query("SELECT id FROM audit_outbox WHERE entity_id=$1 AND action='CALENDAR_EVENT_RSVP_CHANGED'",[created.id])).rows).toHaveLength(1);
+    for(const response of ['MAYBE','DECLINED','GOING']){
+      await request(app.getHttpServer()).post(`/calendar/events/${created.id}/rsvp`).set(auth(guest)).send({response}).expect(201);
+    }
+    notices=(await db.query("SELECT * FROM audit_outbox WHERE entity_id=$1 AND action='CALENDAR_EVENT_RSVP_CHANGED'",[created.id])).rows;
+    expect(notices).toHaveLength(4);
+    expect((await calendar.getEvent(created.id,host)).rsvpCounts).toEqual({going:1,maybe:0,declined:0,awaiting:0});
+    expect((await calendar.getEvent(created.id,guest)).rsvpCounts).toBeUndefined();
+  });
+  it('rolls back an RSVP and reminder changes when the durable organizer intent fails',async()=>{
+    const created=await calendar.createEvent(host.id,scheduled());
+    const failure=jest.spyOn(delivery,'recordRsvpChange').mockRejectedValueOnce(new Error('Injected RSVP intent failure'));
+    try{await expect(calendar.rsvpEvent(created.id,guest.id,{response:'DECLINED'})).rejects.toThrow('Injected RSVP');}
+    finally{failure.mockRestore();}
+    expect((await calendar.getEvent(created.id,guest)).myRsvp).toBe('INVITED');
+    expect((await db.query('SELECT status FROM calendar_event_reminders WHERE event_id=$1 AND recipient_user_id=$2',[created.id,guest.id])).rows).toEqual([{status:'PENDING'}]);
+    expect((await db.query("SELECT id FROM audit_outbox WHERE entity_id=$1 AND action='CALENDAR_EVENT_RSVP_CHANGED'",[created.id])).rows).toHaveLength(0);
+    await calendar.rsvpEvent(created.id,guest.id,{response:'DECLINED'});
+    expect((await calendar.getEvent(created.id,guest)).myRsvp).toBe('DECLINED');
+    expect((await db.query("SELECT id FROM audit_outbox WHERE entity_id=$1 AND action='CALENDAR_EVENT_RSVP_CHANGED'",[created.id])).rows).toHaveLength(1);
+  });
+  it('rechecks organizer-only RSVP notices at dispatch and read, and does not notify a host about their own reply',async()=>{
+    const created=await calendar.createEvent(host.id,scheduled());
+    await calendar.rsvpEvent(created.id,host.id,{response:'GOING'});
+    let notice=await outbox(created.id,'CALENDAR_EVENT_RSVP_CHANGED');
+    expect((await db.query('SELECT user_id FROM calendar_notification_recipients WHERE outbox_id=$1',[notice.id])).rows).toHaveLength(0);
+    await calendar.rsvpEvent(created.id,guest.id,{response:'MAYBE'});
+    notice=await outbox(created.id,'CALENDAR_EVENT_RSVP_CHANGED');
+    // A stray recipient snapshot must never let an invitee receive organizer notices.
+    await db.query('INSERT INTO calendar_notification_recipients(outbox_id,user_id,event_id,event_version) VALUES($1,$2,$3,1)',[notice.id,guest.id,created.id]);
+    await dispatcher.processRecord(notice);
+    expect((await db.query('SELECT id FROM notification_inbox WHERE outbox_id=$1 AND recipient_user_id=$2',[notice.id,guest.id])).rows).toHaveLength(0);
+    const retained=(await db.query('SELECT id FROM notification_inbox WHERE outbox_id=$1 AND recipient_user_id=$2',[notice.id,host.id])).rows;
+    expect(retained).toHaveLength(1);
+    expect((await inbox.list(host.id)).items.some(n=>n.id===retained[0].id)).toBe(true);
+    await calendar.cancelEvent(created.id,host,{version:1,reason:'Fictional event cancelled'});
+    expect((await inbox.list(host.id)).items.some(n=>n.id===retained[0].id)).toBe(false);
+    expect((await db.query('SELECT id FROM notification_inbox WHERE outbox_id=$1 AND recipient_user_id=$2',[notice.id,host.id])).rows).toHaveLength(1);
+    await request(app.getHttpServer()).post(`/calendar/events/${created.id}/rsvp`).set(auth(guest)).send({response:'GOING'}).expect(409);
   });
   it('emits due reminders once under concurrent workers and survives worker reconstruction',async()=>{
     await db.query("UPDATE calendar_event_reminders SET due_at=NOW()-INTERVAL '1 minute' WHERE event_id=$1 AND status='PENDING'",[event.id]);
@@ -332,6 +427,95 @@ describe('Versioned events, private invitations and durable reminder scheduling 
     const day=(await request(app.getHttpServer()).get('/calendar/period?source=BS&view=DAY&date=2083-05-15').set(auth(guest)).expect(200)).body;
     expect(day.undatedCount).toBe(0);expect(day.items.every((e:any)=>e.displayDate==='2083-05-15')).toBe(true);
     for(const query of ['source=AD&view=DAY&date=2026-02-30','source=BS&view=DAY&date=2091-01-01','source=TITHI&view=DAY&date=2083-05-15','source=BS&view=MONTH&date=2083-05-15&before=2083-06-01%7C1'])await request(app.getHttpServer()).get(`/calendar/period?${query}`).set(auth(guest)).expect(400);
+  });
+
+  it('automatically schedules a separate 08:00 Nepal event-day intent without requiring optional offsets',async()=>{
+    const created=await calendar.createEvent(host.id,{...scheduled(),reminderOffsets:[]});
+    const jobs=(await db.query(`SELECT *,to_char(due_at AT TIME ZONE 'Asia/Kathmandu','HH24:MI') AS local_time,
+      (due_at AT TIME ZONE 'Asia/Kathmandu')::date=(SELECT (starts_at AT TIME ZONE 'Asia/Kathmandu')::date FROM calendar_events WHERE id=$1) AS same_day
+      FROM calendar_event_day_reminders WHERE event_id=$1`,[created.id])).rows;
+    expect(jobs).toHaveLength(2);expect(jobs.every(j=>j.local_time==='08:00'&&j.same_day&&j.status==='PENDING')).toBe(true);
+    expect((await db.query('SELECT id FROM calendar_event_reminders WHERE event_id=$1',[created.id])).rows).toHaveLength(0);
+    const bs=await calendar.createEvent(host.id,{title:'Unconverted BS source',eventType:'GENERAL_EVENT',audienceScope:EventAudienceScope.PRIVATE,solarDate:'2083-05-15'});
+    expect((await db.query('SELECT id FROM calendar_event_day_reminders WHERE event_id=$1',[bs.id])).rows).toHaveLength(0);
+  });
+  it('replaces event-day scheduling on reschedule and cancels obsolete jobs, with decline/re-enable preserving emitted evidence',async()=>{
+    const created=await calendar.createEvent(host.id,scheduled());
+    await calendar.rsvpEvent(created.id,guest.id,{response:'DECLINED'});
+    expect((await db.query('SELECT status FROM calendar_event_day_reminders WHERE event_id=$1 AND recipient_user_id=$2',[created.id,guest.id])).rows[0].status).toBe('CANCELLED');
+    await calendar.rsvpEvent(created.id,guest.id,{response:'GOING'});
+    expect((await db.query('SELECT status FROM calendar_event_day_reminders WHERE event_id=$1 AND recipient_user_id=$2',[created.id,guest.id])).rows[0].status).toBe('PENDING');
+    await calendar.updateEvent(created.id,host,{version:1,startsAt:new Date(Date.now()+86400000*5).toISOString()});
+    expect((await db.query('SELECT status FROM calendar_event_day_reminders WHERE event_id=$1 AND event_version=1',[created.id])).rows.every(j=>j.status==='CANCELLED')).toBe(true);
+    expect((await db.query('SELECT status FROM calendar_event_day_reminders WHERE event_id=$1 AND event_version=2',[created.id])).rows).toHaveLength(2);
+    await calendar.cancelEvent(created.id,host,{version:2,reason:'Fictional cancellation'});
+    expect((await db.query('SELECT status FROM calendar_event_day_reminders WHERE event_id=$1',[created.id])).rows.every(j=>j.status==='CANCELLED')).toBe(true);
+  });
+  it('emits each due event-day once under concurrent workers, rechecks audience and skips a matching offset reminder',async()=>{
+    const created=await calendar.createEvent(host.id,scheduled());
+    // Accelerated fixture: move this occurrence and both clocks to the current Nepal date.
+    await db.query(`UPDATE calendar_events SET starts_at=(((NOW() AT TIME ZONE 'Asia/Kathmandu')::date+TIME '23:59:59') AT TIME ZONE 'Asia/Kathmandu') WHERE id=$1`,[created.id]);
+    await db.query(`UPDATE calendar_event_day_reminders SET local_date=(NOW() AT TIME ZONE 'Asia/Kathmandu')::date,due_at=NOW()-INTERVAL '1 minute' WHERE event_id=$1`,[created.id]);
+    await db.query(`UPDATE calendar_event_reminders r SET due_at=d.due_at FROM calendar_event_day_reminders d
+      WHERE r.event_id=$1 AND d.event_id=r.event_id AND d.recipient_user_id=r.recipient_user_id`,[created.id]);
+    expect(await delivery.emitDueReminders()).toBe(0);
+    const counts=await Promise.all([delivery.emitDueEventDayReminders(),new CalendarDeliveryService(db,audit).emitDueEventDayReminders()]);
+    expect(counts.reduce((a,b)=>a+b,0)).toBe(2);expect(await delivery.emitDueEventDayReminders()).toBe(0);
+    const notices=(await db.query("SELECT * FROM audit_outbox WHERE entity_id=$1 AND action='CALENDAR_EVENT_DAY_REMINDER'",[created.id])).rows;
+    expect(notices).toHaveLength(2);for(const notice of notices)await dispatcher.processRecord(notice);
+    expect((await inbox.list(guest.id)).items.filter(n=>n.action==='CALENDAR_EVENT_DAY_REMINDER'&&n.calendarEventId===created.id)).toHaveLength(1);
+    expect((await inbox.list(other.id)).items.some(n=>n.calendarEventId===created.id)).toBe(false);
+    await calendar.rsvpEvent(created.id,guest.id,{response:'DECLINED'});
+    expect((await inbox.list(guest.id)).items.some(n=>n.action==='CALENDAR_EVENT_DAY_REMINDER'&&n.calendarEventId===created.id)).toBe(false);
+    const guestDay=(await db.query(`SELECT o.* FROM audit_outbox o JOIN calendar_notification_recipients nr ON nr.outbox_id=o.id
+      WHERE o.entity_id=$1 AND o.action='CALENDAR_EVENT_DAY_REMINDER' AND nr.user_id=$2`,[created.id,guest.id])).rows[0];
+    expect(await dispatcher.processRecord(guestDay)).toEqual([]);
+  });
+  it('coalesces a coincident publication/day PUSH while retaining two distinct authorized inbox records',async()=>{
+    const created=await calendar.createEvent(host.id,{...scheduled(),reminderOffsets:[]});
+    const publication=await outbox(created.id);
+    await db.query(`UPDATE calendar_events SET starts_at=(((NOW() AT TIME ZONE 'Asia/Kathmandu')::date+TIME '23:59:59') AT TIME ZONE 'Asia/Kathmandu') WHERE id=$1`,[created.id]);
+    await db.query(`UPDATE calendar_event_day_reminders SET local_date=(NOW() AT TIME ZONE 'Asia/Kathmandu')::date,due_at=NOW()-INTERVAL '1 minute' WHERE event_id=$1`,[created.id]);
+    await db.transaction(async client=>{
+      const current=(await client.query('SELECT * FROM calendar_events WHERE id=$1 FOR UPDATE',[created.id])).rows[0];
+      expect(await (delivery as any).emitEventDayForEvent(current,client,publication.id)).toBe(2);
+    });
+    const dayNotices=(await db.query("SELECT * FROM audit_outbox WHERE entity_id=$1 AND action='CALENDAR_EVENT_DAY_REMINDER'",[created.id])).rows;
+    expect((await db.query(`SELECT suppress_push FROM calendar_notification_recipients WHERE event_id=$1 AND outbox_id<>$2`,[created.id,publication.id])).rows.every(r=>r.suppress_push)).toBe(true);
+    await dispatcher.processRecord(publication);for(const notice of dayNotices)await dispatcher.processRecord(notice);
+    expect((await inbox.list(guest.id)).items.filter(n=>n.calendarEventId===created.id).map(n=>n.action).sort()).toEqual(['CALENDAR_EVENT_CREATED','CALENDAR_EVENT_DAY_REMINDER']);
+    await db.query('UPDATE notification_preferences SET push_enabled=TRUE WHERE user_id=$1',[guest.id]);
+    try{
+      const guestDay=(await db.query(`SELECT o.* FROM audit_outbox o JOIN calendar_notification_recipients nr ON nr.outbox_id=o.id
+        WHERE o.entity_id=$1 AND o.action='CALENDAR_EVENT_DAY_REMINDER' AND nr.user_id=$2`,[created.id,guest.id])).rows[0];
+      const results=await dispatcher.processRecord(guestDay);
+      expect(results.filter(r=>r.recipientUserId===guest.id)).toEqual([{outboxId:guestDay.id,recipientUserId:guest.id,channel:'PUSH',status:'SKIPPED'}]);
+    }finally{await db.query('UPDATE notification_preferences SET push_enabled=FALSE WHERE user_id=$1',[guest.id]);}
+  });
+  it('defers calendar PUSH quietly until 07:00 without consuming retries and reauthorizes after the delay',async()=>{
+    const created=await calendar.createEvent(host.id,{...scheduled(),reminderOffsets:[]});
+    const notice=await outbox(created.id);
+    await db.query('UPDATE notification_preferences SET push_enabled=TRUE WHERE user_id=$1',[guest.id]);
+    const clock=jest.spyOn(Date,'now').mockReturnValue(Date.parse('2026-12-02T15:15:00Z'));
+    try{
+      const results=await dispatcher.processRecord(notice);
+      expect(results.find(r=>r.recipientUserId===guest.id)).toMatchObject({channel:'PUSH',status:'PENDING'});
+      const job=(await db.query('SELECT * FROM notification_dispatches WHERE outbox_id=$1 AND recipient_user_id=$2',[notice.id,guest.id])).rows[0];
+      expect(job.delivery_status).toBe('PENDING');expect(job.retry_count).toBe(0);
+      expect(new Date(job.next_retry_at).toISOString()).toBe('2026-12-03T01:15:00.000Z');
+      expect(job.dispatched_at).toBeNull();
+      expect((await inbox.list(guest.id)).items.some(n=>n.calendarEventId===created.id)).toBe(true);
+      await db.query("UPDATE notification_dispatches SET delivery_status='PROCESSING',worker_id='replacement-worker',lease_expires_at=clock_timestamp()+INTERVAL '1 minute' WHERE id=$1",[job.id]);
+      expect(await (dispatcher as any).deferCalendarPush(job.id,new Date('2026-12-04T01:15:00Z'))).toBe(false);
+      expect(await (dispatcher as any).deferCalendarPush(job.id,new Date('2026-12-04T01:15:00Z'),'stale-worker')).toBe(false);
+      expect((await db.query('SELECT delivery_status,worker_id,next_retry_at FROM notification_dispatches WHERE id=$1',[job.id])).rows[0]).toMatchObject({delivery_status:'PROCESSING',worker_id:'replacement-worker',next_retry_at:job.next_retry_at});
+      await db.query("UPDATE notification_dispatches SET delivery_status='PENDING',worker_id=NULL,lease_expires_at=NULL WHERE id=$1",[job.id]);
+      await db.query('UPDATE event_invitations SET revoked_at=NOW() WHERE event_id=$1 AND invited_user_id=$2',[created.id,guest.id]);
+      await db.query("UPDATE notification_dispatches SET next_retry_at=NOW()-INTERVAL '1 minute' WHERE id=$1",[job.id]);
+      clock.mockReturnValue(Date.parse('2026-12-03T01:15:00Z'));
+      expect(await dispatcher.recoverStrandedJobs()).toBe(1);
+      expect((await db.query('SELECT delivery_status,retry_count FROM notification_dispatches WHERE id=$1',[job.id])).rows[0]).toMatchObject({delivery_status:'SKIPPED',retry_count:0});
+    }finally{clock.mockRestore();await db.query('UPDATE notification_preferences SET push_enabled=FALSE WHERE user_id=$1',[guest.id]);}
   });
 
 });

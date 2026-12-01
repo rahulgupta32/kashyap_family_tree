@@ -32,6 +32,8 @@ import {
   UpdateProfileDto,
   PrivacySettingsDto,
   NotificationPreferencesDto,
+  IssuePersonInvitationDto,
+  PersonInvitationReceiptDto,
 } from '@kashyap/contracts';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:3000';
@@ -41,6 +43,31 @@ export class SessionRefreshError extends Error {
 }
 
 export class ApiClient {
+  static async issuePersonInvitation(body: IssuePersonInvitationDto, token: string): Promise<PersonInvitationReceiptDto> {
+    return this.personInvitationRequest('', body, token);
+  }
+
+  static async revokePersonInvitation(id: string, reason: string, token: string): Promise<{ id: string; revoked: boolean }> {
+    return this.personInvitationRequest(`/${encodeURIComponent(id)}/revoke`, { reason }, token);
+  }
+
+  static async listPendingPersonInvitations(personId: string, token: string): Promise<PersonInvitationReceiptDto[]> {
+    const response = await fetch(`${API_BASE}/person-invitations/person/${encodeURIComponent(personId)}`, {
+      headers: this.getHeaders(token), credentials: 'include', cache: 'no-store',
+    });
+    if (!response.ok) throw new SessionRefreshError(response.status, 'Pending invitations could not be loaded');
+    return response.json();
+  }
+
+  private static async personInvitationRequest<T>(path: string, body: unknown, token: string): Promise<T> {
+    const response = await fetch(`${API_BASE}/person-invitations${path}`, {
+      method: 'POST', headers: this.getHeaders(token), credentials: 'include',
+      cache: 'no-store', body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new SessionRefreshError(response.status, 'Invitation action was not confirmed');
+    return response.json();
+  }
+
   static async calendarRecurrences<T>(path:string,token:string,method='GET',body?:unknown):Promise<T>{
     const response=await fetch(`${API_BASE}/calendar/recurrences${path}`,{method,headers:this.getHeaders(token),credentials:'include',cache:'no-store',...(body===undefined?{}:{body:JSON.stringify(body)})});
     const data=await response.json();if(!response.ok)throw new SessionRefreshError(response.status,data.message||'Recurring reminder request failed');return data;

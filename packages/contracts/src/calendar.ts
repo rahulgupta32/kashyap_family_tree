@@ -48,6 +48,7 @@ export interface CalendarEventDetailDto {
   version?: number;
   lifecycleState?: 'ACTIVE' | 'CANCELLED';
   canManage?: boolean;
+  canMessageOrganizer?: boolean;
   id: string;
   createdByUserId: string;
   title: string;
@@ -64,7 +65,7 @@ export interface CalendarEventDetailDto {
   tithiNumber?: number | null;
   startTime?: string | null;
   endTime?: string | null;
-  rsvpCounts?: { going: number; maybe: number; declined: number };
+  rsvpCounts?: { going: number; maybe: number; declined: number; awaiting?: number };
   myRsvp?: string;
   createdAt: string;
   updatedAt: string;

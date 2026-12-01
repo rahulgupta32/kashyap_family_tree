@@ -41,7 +41,8 @@ export class MediaStorageService implements OnModuleDestroy {
     }
     if (process.env.MEDIA_LEGACY_STORAGE_PATH) {
       const root=process.env.MEDIA_LEGACY_STORAGE_PATH;
-      if(!path.isAbsolute(root)||path.resolve(root)===path.parse(root).root)throw new Error('Configure an absolute bounded MEDIA_LEGACY_STORAGE_PATH');
+      const resolvedRoot = path.resolve(root);
+      if(!path.isAbsolute(root)||resolvedRoot===path.parse(resolvedRoot).root)throw new Error('Configure an absolute bounded MEDIA_LEGACY_STORAGE_PATH');
       this.legacyRoot=path.resolve(root);
       const prefix=process.env.MEDIA_LEGACY_LOCATION_PREFIX||this.legacyRoot;
       if(!path.isAbsolute(prefix)&&!path.win32.isAbsolute(prefix))throw new Error('Configure an absolute MEDIA_LEGACY_LOCATION_PREFIX');
