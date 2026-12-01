@@ -9,6 +9,7 @@ import 'package:kashyap_mobile/screens/person_search_screen.dart';
 import 'package:kashyap_mobile/services/api_endpoint_config.dart';
 import 'package:kashyap_mobile/services/genealogy_api_service.dart';
 import 'package:kashyap_mobile/services/session_store.dart';
+import 'm4_live_api_device_test.dart' show completeFirstProfile;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -67,6 +68,7 @@ void main() {
       await tester.enterText(
           find.byKey(const Key('sign-in-code')), otp['otp'] as String);
       await press(find.byKey(const Key('sign-in-submit')));
+      await completeFirstProfile(tester, service, 'Fictional USB member');
       await until(find.byType(PersonSearchScreen));
       expect(service.authToken, isNotNull);
       final profile = await tester.runAsync(service.getMyProfile);
@@ -76,7 +78,7 @@ void main() {
       expect(service.authToken, isNull);
       expect(await tester.runAsync(store.read), isNull);
       debugPrint(
-          '[USB DEVICE] loopback readiness, native phone login, profile and logout passed; synthetic provider only');
+          '[USB DEVICE] loopback readiness, native phone login, required profile and logout passed with the synthetic OTP provider');
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       service.dispose();

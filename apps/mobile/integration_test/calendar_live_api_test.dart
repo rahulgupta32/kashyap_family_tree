@@ -11,7 +11,8 @@ import 'package:kashyap_mobile/services/calendar_time.dart';
 import 'package:kashyap_mobile/services/genealogy_api_service.dart';
 import 'package:kashyap_mobile/services/session_store.dart';
 import 'package:kashyap_mobile/widgets/heritage.dart';
-import 'm4_live_api_device_test.dart' show api, reviewerLogin, until, press;
+import 'm4_live_api_device_test.dart'
+    show api, completeFirstProfile, reviewerLogin, until, press;
 
 const base = String.fromEnvironment('API_BASE_URL');
 
@@ -64,6 +65,7 @@ void main() {
       await tester.enterText(
           find.byKey(const Key('sign-in-code')), code['otp'] as String);
       await press(tester, find.byKey(const Key('sign-in-submit')));
+      await completeFirstProfile(tester, service, 'Fictional Calendar organizer');
       await until(tester, find.byType(HeritageNavigation));
       await press(tester, find.byTooltip('Calendar'));
       await press(tester, find.textContaining('Manage family events'));
