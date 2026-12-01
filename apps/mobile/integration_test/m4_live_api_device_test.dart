@@ -156,6 +156,32 @@ Future<void> back(WidgetTester tester) async {
   await tester.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate, const Duration(seconds: 10));
 }
 
+Future<void> completeFirstProfile(WidgetTester tester,
+    GenealogyApiService service, String fullName) async {
+  final name = find.byKey(const Key('onboarding-name'));
+  final birth = find.byKey(const Key('onboarding-birth'));
+  final save = find.byKey(const Key('onboarding-save'));
+  await until(tester, name);
+  expect(find.byType(PersonSearchScreen), findsNothing);
+  await tester.enterText(name, fullName);
+  final formScroll = find.descendant(
+    of: find.byType(Form), matching: find.byType(Scrollable)).first;
+  await tester.scrollUntilVisible(birth, 160, scrollable: formScroll);
+  await tester.enterText(birth, '2000-02-29');
+  FocusManager.instance.primaryFocus?.unfocus();
+  await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+  await tester.pumpAndSettle();
+  await tester.scrollUntilVisible(save, 160, scrollable: formScroll);
+  await press(tester, save);
+  await until(tester, find.textContaining('Find my family'));
+  final profile = await service.getMyProfile();
+  expect(profile['onboarding']['completed'], isTrue);
+  expect(profile['personalProfile']['birthDate']['value'], '2000-02-29');
+  expect(profile['personId'], isNull);
+  await press(tester, find.descendant(
+    of: find.byType(NavigationBar), matching: find.text('Home')));
+}
+
 Future<void> drawer(WidgetTester tester, String label) async {
   await press(tester, find.byTooltip('Open navigation menu'));
   await tester.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate, const Duration(seconds: 10));
@@ -207,11 +233,11 @@ void main() {
     final otp = await api('/auth/test-otp?phoneNumber=${Uri.encodeComponent(phone)}');
     await tester.enterText(find.byKey(const Key('sign-in-code')), otp['otp'] as String);
     await press(tester, find.byKey(const Key('sign-in-submit')));
+    await completeFirstProfile(tester, service, 'Fictional Android member');
     await until(tester, find.byType(PersonSearchScreen));
     expect(service.authToken, isNotNull);
     expect(await SecureSessionStore().read(), isNotNull);
-    expect((await service.getMyProfile())['personId'], isNull);
-    debugPrint('[M4 DEVICE] Native OTP sign-in and encrypted session persistence passed');
+    debugPrint('[M4 DEVICE] Native OTP, required profile and encrypted session persistence passed');
 
     await drawer(tester, 'प्रोफाइल तथा गोपनीयता (Profile Privacy)');
     await until(tester, find.byType(TextField));
@@ -432,6 +458,7 @@ void main() {
     }
     await tester.pumpWidget(KashyapApp(apiService: service));
     await phoneLogin();
+    await completeFirstProfile(tester, service, 'Fictional Android reviewer');
     await until(tester, find.byType(PersonSearchScreen));
     await press(tester, find.byTooltip('Security verification'));
     await until(tester, find.text('Set up authenticator'));
