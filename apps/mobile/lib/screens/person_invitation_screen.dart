@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import '../services/genealogy_api_service.dart';
 
 class PersonInvitationScreen extends StatefulWidget {
-  const PersonInvitationScreen({super.key, required this.api});
+  const PersonInvitationScreen({super.key, required this.api, this.onLinked});
   final GenealogyApiService api;
+  final VoidCallback? onLinked;
   @override
   State<PersonInvitationScreen> createState() => _PersonInvitationScreenState();
 }
@@ -44,6 +45,7 @@ class _PersonInvitationScreenState extends State<PersonInvitationScreen> {
       }
       _token.clear();
       setState(() => _linked = true);
+      widget.onLinked?.call();
     } catch (_) {
       if (_current) {
         setState(() => _error = 'निमन्त्रणा स्वीकार भएन। सही खाताबाट साइन इन भएको र कोड म्यादभित्र रहेको जाँच्नुहोस्।\nInvitation could not be accepted. Check that you signed in with the intended account and have a current code.');

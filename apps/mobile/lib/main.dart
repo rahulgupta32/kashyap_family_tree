@@ -129,13 +129,17 @@ class _KashyapAppState extends State<KashyapApp> with WidgetsBindingObserver {
         try { await _apiService.logout(); }
         finally { if (mounted) { setState(() { _browsePublic = false; _sessionEpoch++; }); } }
       }
-    }, content: (findFamily) => _pushInbox == null ? _personSearch(findFamily: findFamily)
-    : NativePushInboxEntry(apiService: _apiService, router: _pushInbox!,
-        onEnablePush: _push?.enable, onDisablePush: _push?.disable,
-        child: _personSearch(findFamily: findFamily)));
+    }, content: (findFamilyOnOpen, canFindFamily) {
+      final search = _personSearch(findFamilyOnOpen: findFamilyOnOpen,
+          canFindFamily: canFindFamily);
+      if (_pushInbox == null) { return search; }
+      return NativePushInboxEntry(apiService: _apiService, router: _pushInbox!,
+        onEnablePush: _push?.enable, onDisablePush: _push?.disable, child: search);
+    });
 
-  Widget _personSearch({bool findFamily = false}) => PersonSearchScreen(apiService: _apiService,
-              findFamilyOnOpen: findFamily,
+  Widget _personSearch({bool findFamilyOnOpen = false, bool canFindFamily = false}) =>
+      PersonSearchScreen(apiService: _apiService,
+              findFamilyOnOpen: findFamilyOnOpen, canFindFamily: canFindFamily,
               onSignIn: () => setState(() => _browsePublic = false),
               onEnablePush: _push?.enable,
               onDisablePush: _push?.disable,

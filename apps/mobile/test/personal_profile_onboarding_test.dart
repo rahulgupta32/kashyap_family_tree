@@ -16,7 +16,7 @@ const incomplete = <String, dynamic>{
 void main() {
   Future<void> render(WidgetTester tester, GenealogyApiService api) async {
     await tester.pumpWidget(MaterialApp(home: PersonalProfileGate(api: api,
-      onSignOut: () async {}, content: (findFamily) => Scaffold(body: Text(findFamily
+      onSignOut: () async {}, content: (findFamily, _) => Scaffold(body: Text(findFamily
         ? 'Find my family destination' : 'Home destination')))));
     await tester.pumpAndSettle();
   }
@@ -136,6 +136,51 @@ void main() {
     await tester.tap(find.textContaining('Use invitation code'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('person-invitation-token')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('returning unlinked members can redeem an invitation from Home', (tester) async {
+    var redeems = 0;
+    final api = GenealogyApiService(client: MockClient((request) async {
+      switch (request.url.path) {
+        case '/auth/mfa/status':
+          return jsonResponse({'required': false, 'verified': false, 'enrolled': false});
+        case '/profile/me':
+          return jsonResponse({'onboarding': {'required': false,
+            'completed': true, 'familyStatus': 'UNLINKED'}});
+        case '/genealogy/search':
+          return jsonResponse({'items': [], 'total': 0});
+        case '/person-invitations/redeem':
+          redeems++;
+          expect(request.method, 'POST');
+          expect(jsonDecode(request.body), {'token': 'a' * 43});
+          return jsonResponse({'status': 'LINKED', 'personId': 'fictional-person'});
+        default:
+          return jsonResponse({}, 404);
+      }
+    }));
+    addTearDown(api.dispose);
+    await tester.pumpWidget(KashyapApp(apiService: api, initialToken: 'fictional-session'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 0);
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Find my family'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Use invitation code'));
+    await tester.pumpAndSettle();
+    expect(redeems, 0);
+    await tester.enterText(find.byKey(const Key('person-invitation-token')), 'a' * 43);
+    await tester.tap(find.byKey(const Key('person-invitation-redeem')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('linked to its verified family record'), findsOneWidget);
+    expect(redeems, 1);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Use invitation code'), findsNothing);
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Find my family'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -32,6 +32,7 @@ class PersonSearchScreen extends StatefulWidget {
   final Future<bool> Function()? onEnablePush;
   final Future<void> Function()? onDisablePush;
   final bool findFamilyOnOpen;
+  final bool canFindFamily;
 
   const PersonSearchScreen(
       {super.key,
@@ -40,6 +41,7 @@ class PersonSearchScreen extends StatefulWidget {
       this.onSignOut,
       this.onEnablePush,
       this.findFamilyOnOpen = false,
+      this.canFindFamily = false,
       this.onDisablePush});
 
   @override
@@ -55,6 +57,10 @@ class _PersonSearchScreenState extends State<PersonSearchScreen> {
   int _searchVersion = 0;
   int _tab = 0;
   String? _treeId;
+  bool _familyLinkConfirmed = false;
+
+  bool get _canFindFamily => widget.canFindFamily && !_familyLinkConfirmed &&
+      widget.apiService.authToken != null;
 
   @override
   void initState() {
@@ -225,6 +231,15 @@ class _PersonSearchScreenState extends State<PersonSearchScreen> {
               title: const Text('व्यक्ति खोजी (Person Search)'),
               onTap: () => Navigator.pop(context),
             ),
+            if (_canFindFamily)
+              ListTile(
+                leading: const Icon(Icons.link),
+                title: const Text('परिवार खोज्नुहोस् · Find my family'),
+                onTap: () {
+                  Navigator.pop(context);
+                  setState(() { _tab = 1; _treeId = null; });
+                },
+              ),
             ListTile(
               leading:
                   const Icon(Icons.account_tree, color: AppTheme.heritageBrown),
@@ -484,7 +499,11 @@ class _PersonSearchScreenState extends State<PersonSearchScreen> {
   Future<void> _acceptFamilyInvitation() async {
     final session = widget.apiService.pushSessionGeneration;
     final linked = await Navigator.of(context).push<bool>(MaterialPageRoute(
-      builder: (_) => PersonInvitationScreen(api: widget.apiService),
+      builder: (_) => PersonInvitationScreen(api: widget.apiService, onLinked: () {
+        if (mounted && widget.apiService.pushSessionGeneration == session) {
+          setState(() => _familyLinkConfirmed = true);
+        }
+      }),
     ));
     if (linked == true && mounted && widget.apiService.pushSessionGeneration == session) {
       setState(() => _tab = 4);
@@ -511,13 +530,13 @@ class _PersonSearchScreenState extends State<PersonSearchScreen> {
     return ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
         children: [
-          if (_tab == 1 && widget.findFamilyOnOpen) ...[
+          if (_tab == 1 && _canFindFamily) ...[
             const HeritageHeading('परिवार खोज्नुहोस् · Find my family',
               subtitle: 'Search for your family record and request a review, or enter a code from an authorized reviewer.'),
             OutlinedButton.icon(onPressed: _acceptFamilyInvitation,
               icon: const Icon(Icons.link), label: const Text('निमन्त्रणा कोड · Use invitation code')),
           ],
-          if (_tab == 1 && !widget.findFamilyOnOpen)
+          if (_tab == 1 && !_canFindFamily)
             const HeritageHeading('Explore your family tree',
                 subtitle:
                     'रुख सुरु गर्न व्यक्ति छान्नुहोस्। (Choose a person to start.)',

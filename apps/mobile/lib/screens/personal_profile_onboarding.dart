@@ -7,7 +7,7 @@ class PersonalProfileGate extends StatefulWidget {
   const PersonalProfileGate({super.key, required this.api, required this.content,
     required this.onSignOut});
   final GenealogyApiService api;
-  final Widget Function(bool findFamily) content;
+  final Widget Function(bool findFamilyOnOpen, bool canFindFamily) content;
   final Future<void> Function() onSignOut;
 
   @override
@@ -18,7 +18,8 @@ class _PersonalProfileGateState extends State<PersonalProfileGate> {
   late final int _session;
   Map<String, dynamic>? _profile;
   bool _ready = false;
-  bool _findFamily = false;
+  bool _findFamilyOnOpen = false;
+  bool _canFindFamily = false;
   String? _error;
   bool get _current => mounted && widget.api.pushSessionGeneration == _session;
 
@@ -48,6 +49,8 @@ class _PersonalProfileGateState extends State<PersonalProfileGate> {
         // Older APIs do not advertise onboarding; preserve rolling compatibility.
         _ready = onboarding is! Map || onboarding['required'] != true ||
             onboarding['completed'] == true;
+        _canFindFamily = onboarding is Map && onboarding['completed'] == true &&
+            onboarding['familyStatus'] == 'UNLINKED';
       });
     } catch (_) {
       if (_current) {
@@ -67,12 +70,16 @@ class _PersonalProfileGateState extends State<PersonalProfileGate> {
     if (!_current) {
       return const Scaffold(body: Center(child: Text('सत्र बदलियो (Session changed)')));
     }
-    if (_ready) { return widget.content(_findFamily); }
+    if (_ready) { return widget.content(_findFamilyOnOpen, _canFindFamily); }
     if (_profile != null && _error == null) {
       return PersonalProfileOnboarding(api: widget.api, profile: _profile!,
         onCompleted: () {
           if (_current) {
-            setState(() { _ready = true; _findFamily = true; });
+            setState(() {
+              _ready = true;
+              _findFamilyOnOpen = true;
+              _canFindFamily = true;
+            });
           }
         },
         onSignOut: widget.onSignOut);
