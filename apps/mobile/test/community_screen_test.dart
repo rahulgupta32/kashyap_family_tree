@@ -30,9 +30,9 @@ void main() {
     expect(find.text('समीक्षा (Moderation)'), findsNothing);
 
     verified = true;
-    await tester.tap(find.text('Retry community'));
+    await tester.tap(find.text('Check access again'));
     await tester.pumpAndSettle();
-    expect(find.text('कुनै पोस्ट छैन (No posts yet)'), findsOneWidget);
+    expect(find.textContaining('No posts yet'), findsOneWidget);
     expect(find.byTooltip('Create post'), findsOneWidget);
   });
 

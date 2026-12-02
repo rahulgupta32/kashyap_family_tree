@@ -50,8 +50,8 @@ void main() {
         EnginePhase.sendSemanticsUpdate, const Duration(seconds: 30));
       expect(find.byType(SignInScreen), findsOneWidget);
       expect(find.text('Nepali Bansawali'), findsOneWidget);
-      expect(find.text('नेपाली वंशावली · Lineage & Community'), findsOneWidget);
-      expect(find.text('फोन नम्बर (Phone number)'), findsOneWidget);
+      expect(find.text('Lineage & Community'), findsOneWidget);
+      expect(find.byKey(const Key('sign-in-phone')), findsOneWidget);
       expect(requests, 0);
       expect(Firebase.apps, isEmpty);
       debugPrint('IOS_TEST APP_VERIFIED');

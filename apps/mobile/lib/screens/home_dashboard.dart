@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/person.dart';
+import '../localization/launch_copy.dart';
 import '../services/genealogy_api_service.dart';
 import '../services/calendar_time.dart';
 import '../theme/app_theme.dart';
@@ -11,6 +12,7 @@ class HomeDashboard extends StatefulWidget {
   final ValueChanged<PersonSummary> onPerson;
   final ValueChanged<String?> onTree;
   final VoidCallback onCalendar, onNotices, onCulture, onProfile, onMessages;
+  final VoidCallback? onSignIn, onFindFamily, onViewVerification;
   const HomeDashboard(
       {super.key,
       required this.api,
@@ -21,6 +23,9 @@ class HomeDashboard extends StatefulWidget {
       required this.onNotices,
       required this.onCulture,
       required this.onProfile,
+      this.onSignIn,
+      this.onFindFamily,
+      this.onViewVerification,
       required this.onMessages});
   @override
   State<HomeDashboard> createState() => _HomeDashboardState();
@@ -32,6 +37,16 @@ class _HomeDashboardState extends State<HomeDashboard> {
   List<dynamic>? _events, _notices;
   List<PersonSummary> _family = [];
   bool _profileFailed = false, _eventsFailed = false, _noticesFailed = false;
+  bool _checkingFamily = false;
+  String? _claimStatus;
+  static const _openClaims = {
+    'PENDING_TIER1',
+    'PENDING_TIER2',
+    'RESUBMITTED',
+    'ESCALATED',
+    'CORRECTION_REQUESTED',
+    'DISPUTED',
+  };
   bool get _current => mounted && widget.api.pushSessionGeneration == _session;
   @override
   void initState() {
@@ -52,6 +67,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         _events = null;
         _notices = null;
         _family = [];
+        _claimStatus = null;
       });
     }
   }
@@ -63,12 +79,18 @@ class _HomeDashboardState extends State<HomeDashboard> {
   }
 
   Future<void> _loadProfile() async {
+    if (!_current || _checkingFamily) return;
+    setState(() {
+      _checkingFamily = true;
+      _profileFailed = false;
+    });
     try {
       final profile = await widget.api.getMyProfile();
       if (!_current) return;
       setState(() => _profile = profile);
       final id = profile['personId'];
-      if (id is String) {
+      if (id is String && id.isNotEmpty) {
+        setState(() => _claimStatus = null);
         final person = await widget.api.getPerson(id);
         if (!_current) return;
         final family = <PersonSummary>[
@@ -78,10 +100,35 @@ class _HomeDashboardState extends State<HomeDashboard> {
         ];
         final unique = <String, PersonSummary>{for (final p in family) p.id: p};
         setState(() => _family = unique.values.toList());
+      } else {
+        setState(() => _family = []);
+        final response = await widget.api.requestJson('/claims/mine?paged=true',
+            boundAccountId: widget.api.chatAccountId);
+        if (!_current) return;
+        if (response is! Map || response['items'] is! List) {
+          throw const FormatException('Family review status unavailable');
+        }
+        final statuses = (response['items'] as List)
+            .whereType<Map>()
+            .map((claim) => claim['status'])
+            .whereType<String>();
+        final active = statuses.where(_openClaims.contains);
+        setState(() => _claimStatus = active.firstOrNull);
       }
     } catch (_) {
       if (_current) setState(() => _profileFailed = true);
+    } finally {
+      if (_current) setState(() => _checkingFamily = false);
     }
+  }
+
+  Future<void> _refreshDashboard() async {
+    if (!_current || _checkingFamily) return;
+    setState(() {
+      _eventsFailed = false;
+      _noticesFailed = false;
+    });
+    await Future.wait([_loadProfile(), _loadEvents(), _loadNotices()]);
   }
 
   Future<void> _loadEvents() async {
@@ -113,20 +160,60 @@ class _HomeDashboardState extends State<HomeDashboard> {
     if (!_current) return const SizedBox.shrink();
     final authenticated = widget.api.authToken != null;
     final person = _profile?['person'];
-    final name = person is Map
-        ? (person['primaryNameNepali'] ?? person['primaryNameEnglish'] ?? '')
-            .toString()
-        : '';
-    final people = authenticated && _profile?['personId'] != null
+    final personal = _profile?['personalProfile'];
+    final personId = _profile?['personId'];
+    final linked = personId is String && personId.isNotEmpty;
+    final pending = _claimStatus != null;
+    final needsCorrection = _claimStatus == 'CORRECTION_REQUESTED';
+    final personalName = personal is Map ? personal['fullName'] : null;
+    final name = !linked && personalName is String
+        ? personalName
+        : person is Map
+            ? (person[context.usesNepali
+                        ? 'primaryNameNepali'
+                        : 'primaryNameEnglish'] ??
+                    person['primaryNameNepali'] ??
+                    person['primaryNameEnglish'] ??
+                    '')
+                .toString()
+            : personal is Map
+                ? (personal['fullName'] ?? '').toString()
+                : '';
+    final people = authenticated && linked
         ? _family
-        : widget.directory.take(8).toList();
+        : authenticated
+            ? <PersonSummary>[]
+            : widget.directory.take(8).toList();
+    final (action, caption) = switch ((authenticated, linked, pending)) {
+      (false, _, _) => (
+          widget.onSignIn,
+          context.launchText(ne: 'साइन इन गर्नुहोस्', en: 'Sign in')
+        ),
+      (_, true, _) => (
+          () => widget.onTree(personId as String),
+          context.launchText(ne: 'मेरो वंशवृक्ष', en: 'View my family tree')
+        ),
+      (_, _, true) => (
+          widget.onViewVerification,
+          context.launchText(ne: 'समीक्षा स्थिति', en: 'View review status')
+        ),
+      _ when _checkingFamily => (null, ''),
+      _ when widget.onFindFamily != null => (
+          widget.onFindFamily,
+          context.launchText(ne: 'परिवार खोज्नुहोस्', en: 'Find my family')
+        ),
+      _ => (
+          widget.onProfile,
+          context.launchText(ne: 'मेरो प्रोफाइल', en: 'My profile')
+        ),
+    };
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Container(
           padding: const EdgeInsets.all(22),
           decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(14),
               gradient: const LinearGradient(
-                  colors: [AppTheme.saffron, Color(0xFFBC6D00)]),
+                  colors: [Color(0xFF643403), AppTheme.saffron]),
               boxShadow: [
                 BoxShadow(
                     color: AppTheme.saffron.withValues(alpha: .14),
@@ -137,27 +224,61 @@ class _HomeDashboardState extends State<HomeDashboard> {
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                const Text('हाम्रो इतिहास, हाम्रो परिवार',
-                    style: TextStyle(color: Color(0xFFFFE9CE), fontSize: 11)),
-                const SizedBox(height: 8),
-                Text(name.isEmpty ? 'नमस्ते! Namaste.' : 'नमस्ते, $name',
+                Text(
+                    name.isEmpty
+                        ? context.launchText(ne: 'नमस्ते!', en: 'Welcome')
+                        : context.launchText(
+                            ne: 'नमस्ते, $name', en: 'Welcome, $name'),
                     style: AppTheme.editorial
                         .copyWith(color: Colors.white, fontSize: 27)),
                 const SizedBox(height: 8),
                 Text(
-                    authenticated
-                        ? (_profile?['personId'] != null
-                            ? 'आफ्नो वंश र नाता सँगै अन्वेषण गरौँ।'
-                            : 'आफ्नो परिवारसँग जोडिन प्रोफाइल दाबी गर्नुहोस्।')
-                        : 'Preserving our history, connecting our community.',
+                    switch ((authenticated, linked, pending)) {
+                      (false, _, _) => context.launchText(
+                          ne: 'परिवारका कार्यक्रम र सन्देशका लागि साइन इन गर्नुहोस्।',
+                          en: 'Sign in for family events and messages.'),
+                      (_, true, _) => context.launchText(
+                          ne: 'आफ्नो परिवारका सम्बन्ध र कार्यक्रम हेर्नुहोस्।',
+                          en: 'Explore your family connections and upcoming events.'),
+                      (_, _, true) when needsCorrection => context.launchText(
+                          ne: 'समीक्षकले थप जानकारी माग्नुभएको छ।',
+                          en: 'Your reviewer has asked for more information.'),
+                      (_, _, true) => context.launchText(
+                          ne: 'तपाईंको परिवार जोड्ने अनुरोध समीक्षामा छ।',
+                          en: 'Your request to link a family record is under review.'),
+                      _ when _checkingFamily => context.launchText(
+                          ne: 'पारिवारिक स्थिति हेर्दै…',
+                          en: 'Checking your family-link status…'),
+                      _ => context.launchText(
+                          ne: 'परिवारको अभिलेख खोज्नुहोस् वा निमन्त्रणा प्रयोग गर्नुहोस्।',
+                          en: 'Find your family record or use an invitation from a reviewer.'),
+                    },
                     style: const TextStyle(
-                        color: Color(0xFFFFE9CE), fontSize: 12, height: 1.6)),
+                        color: Color(0xFFFFF3E0), fontSize: 14, height: 1.5)),
+                if (action != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 16),
+                    child: FilledButton.tonal(
+                        onPressed: action, child: Text(caption)),
+                  ),
                 if (_profileFailed)
-                  const Padding(
-                      padding: EdgeInsets.only(top: 8),
+                  Padding(
+                      padding: const EdgeInsets.only(top: 8),
                       child: Text(
-                          'प्रोफाइल अहिले उपलब्ध छैन (Profile unavailable)',
-                          style: TextStyle(color: Colors.white, fontSize: 11))),
+                          context.launchText(
+                              ne: 'अहिले पारिवारिक स्थिति हेर्न सकिएन।',
+                              en:
+                                  'We couldn’t refresh your family-link status.'),
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 12))),
+                if (pending || _profileFailed)
+                  TextButton(
+                      onPressed: _checkingFamily ? null : _refreshDashboard,
+                      style:
+                          TextButton.styleFrom(foregroundColor: Colors.white),
+                      child: Text(context.launchText(
+                          ne: 'स्थिति अद्यावधिक गर्नुहोस्',
+                          en: 'Refresh status'))),
               ]))),
       if (authenticated)
         Padding(
@@ -165,28 +286,35 @@ class _HomeDashboardState extends State<HomeDashboard> {
             child: OutlinedButton.icon(
                 onPressed: widget.onMessages,
                 icon: const Icon(Icons.chat_bubble_outline),
-                label: const Text('परिवारसँग सन्देश (Messages)'))),
+                label: Text(context.launchText(ne: 'सन्देश', en: 'Messages')))),
       if (authenticated) ...[
-        HeritageHeading('पारिवारिक पात्रो · Family calendar',
+        HeritageHeading(
+            context.launchText(ne: 'पारिवारिक पात्रो', en: 'Family calendar'),
             icon: Icons.calendar_today_outlined,
             action: TextButton(
-                onPressed: widget.onCalendar, child: const Text('View all'))),
+                onPressed: widget.onCalendar,
+                child: Text(
+                    context.launchText(ne: 'सबै हेर्नुहोस्', en: 'View all')))),
         if (_events == null && !_eventsFailed) const LinearProgressIndicator(),
         if (_eventsFailed)
           HeritageEmpty(
               icon: Icons.event_busy,
-              message: 'पात्रो अहिले उपलब्ध छैन। (Calendar unavailable)',
+              message: context.launchText(
+                  ne: 'पात्रो अहिले उपलब्ध छैन।',
+                  en: 'Calendar is temporarily unavailable.'),
               action: TextButton(
                   onPressed: () {
                     setState(() => _eventsFailed = false);
                     _loadEvents();
                   },
-                  child: const Text('Retry'))),
+                  child: Text(context.launchText(
+                      ne: 'फेरि प्रयास गर्नुहोस्', en: 'Retry')))),
         if (_events?.isEmpty == true)
-          const HeritageEmpty(
+          HeritageEmpty(
               icon: Icons.event_outlined,
-              message:
-                  'अहिलेसम्म देखाउन मिल्ने कार्यक्रम छैन। (No accessible events yet.)'),
+              message: context.launchText(
+                  ne: 'अहिलेसम्म देखाउन मिल्ने कार्यक्रम छैन।',
+                  en: 'There are no family events to show yet.')),
         if (_events?.isNotEmpty == true)
           SizedBox(
               height: 55 + MediaQuery.textScalerOf(context).scale(100),
@@ -237,23 +365,21 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   })),
       ],
       HeritageHeading(
-          authenticated && _profile?['personId'] != null
-              ? 'मेरो परिवार · My family'
-              : 'वंशजहरू · Explore the lineage',
+          authenticated && linked
+              ? context.launchText(ne: 'मेरो परिवार', en: 'My family')
+              : context.launchText(
+                  ne: 'वंशवृक्ष हेर्नुहोस्', en: 'Explore the lineage'),
           icon: Icons.groups_outlined,
           action: TextButton(
               onPressed: () => widget.onTree(_profile?['personId'] as String?),
-              child: const Text('View tree'))),
+              child:
+                  Text(context.launchText(ne: 'वंशवृक्ष', en: 'View tree')))),
       if (people.isEmpty)
         HeritageEmpty(
             icon: Icons.account_tree_outlined,
-            message:
-                'प्रमाणित पारिवारिक सम्बन्ध यहाँ देखिनेछन्। (Verified family connections appear here.)',
-            action: authenticated
-                ? TextButton(
-                    onPressed: widget.onProfile,
-                    child: const Text('My profile'))
-                : null),
+            message: context.launchText(
+                ne: 'प्रमाणित पारिवारिक सम्बन्ध यहाँ देखिनेछन्।',
+                en: 'Verified family connections appear here.')),
       if (people.isNotEmpty)
         SizedBox(
             height: 92 + MediaQuery.textScalerOf(context).scale(70),
@@ -308,9 +434,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
                             const Row(children: [
                               Icon(Icons.push_pin_outlined, size: 16),
                               SizedBox(width: 8),
-                              Expanded(child: Text('आधिकारिक सूचना · OFFICIAL NOTICE',
-                                  style: TextStyle(
-                                      fontSize: 10, color: AppTheme.saffron)))
+                              Expanded(
+                                  child: Text(
+                                      'आधिकारिक सूचना · OFFICIAL NOTICE',
+                                      style: TextStyle(
+                                          fontSize: 10,
+                                          color: AppTheme.saffron)))
                             ]),
                             const SizedBox(height: 10),
                             Text(

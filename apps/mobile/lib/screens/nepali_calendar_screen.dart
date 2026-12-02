@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
+import '../localization/bs_calendar_labels.dart';
+import '../localization/launch_copy.dart';
 import '../services/bs_calendar.dart';
-import '../services/bs_calendar_data.dart';
 import '../services/genealogy_api_service.dart';
 import 'calendar_event_detail_screen.dart';
 import 'calendar_events_screen.dart';
@@ -14,17 +15,17 @@ class NepaliCalendarScreen extends StatefulWidget {
   State<NepaliCalendarScreen> createState() => _NepaliCalendarScreenState();
 }
 
+typedef _AgendaEvent = ({String id, String title});
+
 class _NepaliCalendarScreenState extends State<NepaliCalendarScreen>
     with CalendarSessionGuard<NepaliCalendarScreen> {
-  static const _months = ['वैशाख','जेठ','असार','साउन','भदौ','असोज',
-    'कार्तिक','मंसिर','पुस','माघ','फागुन','चैत'];
-  static const _weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-  late BsDay? _day;
+  late BsDay _day;
   var _request = 0;
-  var _loading = false;
+  var _loading = true;
   var _failed = false;
-  var _events = <Map>[];
-  var _counts = <String,int>{};
+  var _events = <_AgendaEvent>[];
+  var _eventDays = <String>{};
+  String? _loadedMonth;
 
   @override
   GenealogyApiService get calendarApi => widget.api;
@@ -32,7 +33,8 @@ class _NepaliCalendarScreenState extends State<NepaliCalendarScreen>
   @override
   void initState() {
     super.initState();
-    _day = BsDay.today();
+    _day = BsDay.today() ??
+        (DateTime.now().isBefore(BsDay.first.ad!) ? BsDay.first : BsDay.last);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _load();
     });
@@ -42,167 +44,356 @@ class _NepaliCalendarScreenState extends State<NepaliCalendarScreen>
   void clearCalendarSession() {
     _request++;
     _events = [];
-    _counts = {};
+    _eventDays = {};
+    _loadedMonth = null;
     _loading = false;
+    _failed = false;
   }
 
-  Future<Map> _period(String source, String view, String date) async {
-    final query = Uri(queryParameters:{'source':source,'view':view,'date':date}).query;
-    return await widget.api.requestJson('/calendar/period?$query') as Map;
+  Future<Map<String, dynamic>> _period(
+      String source, String view, String date) async {
+    final query =
+        Uri(queryParameters: {'source': source, 'view': view, 'date': date})
+            .query;
+    return await widget.api.requestJson('/calendar/period?$query')
+        as Map<String, dynamic>;
   }
 
-  Future<void> _load() async {
+  String _adIso(DateTime date) => date.toIso8601String().substring(0, 10);
+
+  Future<void> _load({bool refreshMonth = false}) async {
+    if (!checkCalendarSession()) return;
     final day = _day;
-    if (day == null || !calendarSessionCurrent) return;
+    final first = BsDay(day.year, day.month, 1);
+    final firstAd = first.ad!;
+    final lastAd = firstAd.add(Duration(days: day.daysInMonth! - 1));
     final request = ++_request;
-    setState(() { _loading = true; _failed = false; _events = []; _counts = {}; });
+    final loadMonth = refreshMonth || _loadedMonth != first.iso;
+    setState(() {
+      _loading = true;
+      _failed = false;
+      _events = [];
+      if (loadMonth) {
+        _eventDays = {};
+        _loadedMonth = null;
+      }
+    });
     try {
-      final ad = day.ad!.toIso8601String().substring(0,10);
       final results = await Future.wait([
-        _period('BS','MONTH',BsDay(day.year,day.month,1).iso),
-        _period('BS','DAY',day.iso),
-        _period('AD','DAY',ad),
+        _period('BS', 'DAY', day.iso),
+        _period('AD', 'DAY', _adIso(day.ad!)),
+        if (loadMonth) ...[
+          _period('BS', 'MONTH', first.iso),
+          _period(
+              'AD', 'MONTH', _adIso(DateTime.utc(firstAd.year, firstAd.month))),
+          if (firstAd.month != lastAd.month)
+            _period(
+                'AD', 'MONTH', _adIso(DateTime.utc(lastAd.year, lastAd.month))),
+        ],
       ]);
       if (!mounted || request != _request || !calendarSessionCurrent) return;
-      final events = <Object?,Map>{
-        for (final result in results.skip(1))
-          for (final event in (result['items'] as List).cast<Map>()) event['id']:event,
-      };
+      final events = <String, _AgendaEvent>{};
+      for (final result in results.take(2)) {
+        for (final event
+            in (result['items'] as List).cast<Map<String, dynamic>>()) {
+          final id = event['id'] as String;
+          events[id] = (id: id, title: event['title'] as String);
+        }
+      }
+      final markers = <String>{};
+      for (var i = 2; i < results.length; i++) {
+        for (final cell
+            in (results[i]['days'] as List).cast<Map<String, dynamic>>()) {
+          if ((cell['count'] as num) <= 0) continue;
+          final date = cell['date'] as String;
+          final bs =
+              i == 2 ? BsDay.parse(date) : BsDay.fromAd(DateTime.parse(date));
+          if (bs != null && bs.year == day.year && bs.month == day.month) {
+            markers.add(bs.iso);
+          }
+        }
+      }
       setState(() {
-        _counts = {for (final cell in (results.first['days'] as List).cast<Map>())
-          cell['date'] as String:(cell['count'] as num).toInt()};
         _events = events.values.toList();
+        if (loadMonth) {
+          _eventDays = markers;
+          _loadedMonth = first.iso;
+        }
+        _loading = false;
       });
     } catch (_) {
       if (mounted && request == _request && calendarSessionCurrent) {
-        setState(() => _failed = true);
-      }
-    } finally {
-      if (mounted && request == _request && calendarSessionCurrent) {
-        setState(() => _loading = false);
+        setState(() {
+          _failed = true;
+          _loading = false;
+        });
       }
     }
   }
 
   void _select(BsDay day) {
+    if (day.iso == _day.iso) return;
     setState(() => _day = day);
     _load();
   }
 
+  Future<void> _open(Widget screen, {bool refresh = true}) async {
+    if (!checkCalendarSession()) return;
+    await Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => screen));
+    if (mounted && refresh) await _load(refreshMonth: true);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final day = _day;
+    final today = BsDay.today();
     return Scaffold(
-      appBar: AppBar(title: const Text('पारिवारिक पात्रो · Calendar')),
-      body: day == null
-          ? const Center(child: Text('यो मिति उपलब्ध छैन · Date outside calendar coverage'))
-          : ListView(padding: const EdgeInsets.all(16), children: [
-              _month(context,day),
-              const SizedBox(height: 16),
-              const Text('दैनिक कार्यसूची · Day agenda'),
-              Text('${day.iso} BS · ${_adLabel(context,day.ad!)} AD',
-                  style: Theme.of(context).textTheme.titleLarge),
-              const Text('तिथि र पर्वको तथ्याङ्क उपलब्ध छैन · Tithi and observance data unavailable'),
-              if (!calendarSessionCurrent)
-                const Text('पारिवारिक कार्यक्रमका लागि साइन इन गर्नुहोस् · Sign in for family events')
-              else if (_loading)
-                const LinearProgressIndicator()
-              else if (_failed)
-                TextButton(onPressed: _load,
-                  child: const Text('कार्यक्रम लोड भएन · Retry family events'))
-              else if (_events.isEmpty)
-                const Text('यस दिन कुनै पारिवारिक कार्यक्रम छैन · No family events for this day'),
-              for (final event in _events)
-                ListTile(title: Text(event['title'] as String),
-                  onTap: () {
-                    if (!calendarSessionCurrent) return;
-                    Navigator.push(context,MaterialPageRoute(builder: (_) =>
-                      CalendarEventDetailScreen(api: widget.api,eventId:event['id'] as String)));
-                  }),
-              if (calendarSessionCurrent)
-                OutlinedButton(
-                  onPressed: () => Navigator.push(context,MaterialPageRoute(builder: (_) =>
-                    CalendarEventsScreen(apiService:widget.api, preferredAdDate: day.ad))),
-                  child: const Text('पारिवारिक कार्यक्रम · Manage family events')),
-            ]),
+      appBar: AppBar(
+        title: Text(
+            context.launchText(ne: 'पारिवारिक पात्रो', en: 'Family calendar')),
+        actions: [
+          TextButton(
+            onPressed: today == null ? null : () => _select(today),
+            child: Text(context.launchText(ne: 'आज', en: 'Today')),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+        children: [
+          _month(context, today),
+          const SizedBox(height: 16),
+          _agenda(context),
+          if (calendarSessionCurrent) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () => _open(CalendarEventsScreen(
+                    apiService: widget.api,
+                    preferredAdDate: _day.ad,
+                  )),
+                  icon: const Icon(Icons.event_outlined),
+                  label: Text(context.launchText(
+                      ne: 'कार्यक्रम व्यवस्थापन', en: 'Manage events')),
+                ),
+                TextButton.icon(
+                  onPressed: () => _open(CalendarBrowseScreen(api: widget.api),
+                      refresh: false),
+                  icon: const Icon(Icons.filter_list),
+                  label: Text(context.launchText(
+                      ne: 'कार्यक्रम खोज्नुहोस्', en: 'Browse events')),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 
-  String _adLabel(BuildContext context, DateTime date) =>
-      MaterialLocalizations.of(context).formatShortDate(date);
-
-  Widget _month(BuildContext context, BsDay selected) {
-    final year=selected.year, month=selected.month;
-    final first=BsDay(year,month,1).ad!;
-    final count=bsMonths[year]![month-1];
-    final last=first.add(Duration(days:count-1));
-    final previous=BsDay.fromAd(first.subtract(const Duration(days:1)));
-    final next=BsDay.fromAd(last.add(const Duration(days:1)));
-    final today=BsDay.today();
-    final offset=first.weekday % 7;
-    final cells=((offset+count+6)~/7)*7;
-    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(children:[
-        IconButton(tooltip:'Previous month',onPressed:previous==null?null:() =>
-          _select(BsDay(previous.year,previous.month,1)),icon:const Icon(Icons.chevron_left)),
-        Expanded(child:Text('${_months[month-1]} $year BS',textAlign:TextAlign.center,
-          style:Theme.of(context).textTheme.headlineSmall)),
-        IconButton(tooltip:'Next month',onPressed:next==null?null:()=>_select(next),
-          icon:const Icon(Icons.chevron_right)),
-      ]),
-      Text('${_adLabel(context,first)} – ${_adLabel(context,last)} AD',
-        textAlign:TextAlign.center),
-      Wrap(alignment:WrapAlignment.center,spacing:12,children:[
-        TextButton(onPressed:today==null?null:()=>_select(today),
-          child:const Text('आज · Today')),
-        DropdownButton<int>(value:year,items:bsMonths.keys.map((y)=>
-          DropdownMenuItem(value:y,child:Text('$y BS'))).toList(),
-          onChanged:(value){if(value!=null)_select(BsDay(value,month,1));}),
-        DropdownButton<int>(value:month,items:List.generate(12,(i)=>
-          DropdownMenuItem(value:i+1,child:Text(_months[i]))),
-          onChanged:(value){if(value!=null)_select(BsDay(year,value,1));}),
-      ]),
-      Row(children:[for(final name in _weekdays) Expanded(child:
-        Center(child:Text(name,style:Theme.of(context).textTheme.labelSmall)))]),
-      for(var row=0;row<cells;row+=7)
-        IntrinsicHeight(child: Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          for(var col=0;col<7;col++) Expanded(child:_cell(context,
-            first.add(Duration(days:row+col-offset)),selected,today)),
-        ])),
-    ]);
+  Widget _agenda(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(context.launchText(ne: 'दैनिक कार्यसूची', en: 'Day agenda'),
+                style: theme.textTheme.titleMedium),
+            Text(context.bsDate(_day), style: theme.textTheme.titleSmall),
+            Text(MaterialLocalizations.of(context).formatFullDate(_day.ad!),
+                style: theme.textTheme.bodySmall),
+            const SizedBox(height: 12),
+            if (!calendarSessionCurrent)
+              Text(context.launchText(
+                ne: 'कार्यक्रम हेर्न सक्रिय सत्रबाट पात्रो खोल्नुहोस्।',
+                en: 'Open the calendar from your active session to see family events.',
+              ))
+            else if (_loading) ...[
+              Text(context.launchText(
+                  ne: 'कार्यक्रम लोड हुँदैछन्…', en: 'Loading family events…')),
+              const SizedBox(height: 8),
+              const LinearProgressIndicator(),
+            ] else if (_failed) ...[
+              Text(context.launchText(
+                  ne: 'कार्यक्रम लोड गर्न सकिएन।',
+                  en: 'Could not load family events.')),
+              TextButton(
+                onPressed: _load,
+                child: Text(context.launchText(
+                    ne: 'फेरि प्रयास गर्नुहोस्', en: 'Retry')),
+              ),
+            ] else if (_events.isEmpty)
+              Text(context.launchText(
+                  ne: 'यस दिन कुनै पारिवारिक कार्यक्रम छैन।',
+                  en: 'No family events for this day.'))
+            else
+              for (final event in _events)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.event_outlined),
+                  title: Text(event.title),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _open(CalendarEventDetailScreen(
+                      api: widget.api, eventId: event.id)),
+                ),
+          ],
+        ),
+      ),
+    );
   }
 
-  Widget _cell(BuildContext context, DateTime ad, BsDay selected, BsDay? today) {
-    final bs = BsDay.fromAd(ad);
-    if (bs == null) return const SizedBox(height:48);
-    final adjacent = bs.month != selected.month;
-    final active = bs.iso == selected.iso;
-    final isToday = bs.iso == today?.iso;
-    final hasEvents = (_counts[bs.iso]??0)>0;
+  Widget _month(BuildContext context, BsDay? today) {
     final theme = Theme.of(context);
-    return Semantics(
-      selected:active,
-      label:'${bs.iso} BS, ${_adLabel(context,ad)} AD'
-        '${isToday?', today':''}${adjacent?', adjacent month':''}${hasEvents?', has family events':''}',
-      child: InkWell(
-        onTap:()=>_select(bs),
-        child: ExcludeSemantics(child: Container(
-          constraints:const BoxConstraints(minHeight:48),
-          padding:const EdgeInsets.symmetric(vertical:4),
-          decoration:BoxDecoration(
-            border:Border.all(color:active?theme.colorScheme.primary:theme.dividerColor,
-              width:active?2:0.5),
-            color:active?theme.colorScheme.primaryContainer:null,
-          ),
-          child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-            Text('${bs.day}',style:theme.textTheme.bodyMedium?.copyWith(
-              fontWeight:isToday?FontWeight.bold:null,
-              decoration:adjacent?TextDecoration.underline:null)),
-            Text('${ad.month}/${ad.day}',style:theme.textTheme.labelSmall),
-            if(isToday) const Icon(Icons.today,size:12),
-            if(hasEvents) const Icon(Icons.event,size:12),
+    final ad = MaterialLocalizations.of(context);
+    final first = BsDay(_day.year, _day.month, 1).ad!;
+    final count = _day.daysInMonth!;
+    final last = first.add(Duration(days: count - 1));
+    final previous = BsDay.fromAd(first.subtract(const Duration(days: 1)));
+    final next = BsDay.fromAd(last.add(const Duration(days: 1)));
+    final offset = first.weekday % 7;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Column(children: [
+          Row(children: [
+            IconButton(
+              tooltip:
+                  context.launchText(ne: 'अघिल्लो महिना', en: 'Previous month'),
+              onPressed: previous == null
+                  ? null
+                  : () => _select(BsDay(previous.year, previous.month, 1)),
+              icon: const Icon(Icons.chevron_left),
+            ),
+            Expanded(
+                child: Text(context.bsMonthYear(_day),
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.headlineSmall)),
+            IconButton(
+              tooltip: context.launchText(ne: 'अर्को महिना', en: 'Next month'),
+              onPressed: next == null ? null : () => _select(next),
+              icon: const Icon(Icons.chevron_right),
+            ),
           ]),
-        )),
+          Text('${ad.formatShortDate(first)} – ${ad.formatShortDate(last)}',
+              textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
+          Wrap(
+            spacing: 12,
+            alignment: WrapAlignment.center,
+            children: [
+              DropdownButton<int>(
+                value: _day.year,
+                items: [
+                  for (final year in BsDay.supportedYears)
+                    DropdownMenuItem(
+                        value: year,
+                        child: Text(context.launchText(
+                            ne: 'वि.सं. ${context.bsNumber(year)}',
+                            en: '$year BS')))
+                ],
+                onChanged: (year) {
+                  if (year != null) _select(BsDay(year, _day.month, 1));
+                },
+              ),
+              DropdownButton<int>(
+                value: _day.month,
+                items: [
+                  for (var month = 1; month <= 12; month++)
+                    DropdownMenuItem(
+                        value: month, child: Text(context.bsMonthName(month)))
+                ],
+                onChanged: (month) {
+                  if (month != null) _select(BsDay(_day.year, month, 1));
+                },
+              ),
+            ],
+          ),
+          Row(children: [
+            for (final name in context.bsWeekdays)
+              Expanded(
+                  child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(name, style: theme.textTheme.labelSmall),
+              )),
+          ]),
+          const SizedBox(height: 8),
+          for (var row = 0; row < offset + count; row += 7)
+            Row(children: [
+              for (var col = 0; col < 7; col++)
+                Expanded(
+                    child:
+                        _cell(context, row + col - offset + 1, count, today)),
+            ]),
+        ]),
+      ),
+    );
+  }
+
+  Widget _cell(BuildContext context, int number, int count, BsDay? today) {
+    if (number < 1 || number > count) return const SizedBox(height: 48);
+    final day = BsDay(_day.year, _day.month, number);
+    final selected = number == _day.day;
+    final isToday = day.iso == today?.iso;
+    final hasEvents = _eventDays.contains(day.iso);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final label = [
+      context.bsDate(day),
+      MaterialLocalizations.of(context).formatFullDate(day.ad!),
+      if (isToday) context.launchText(ne: 'आज', en: 'Today'),
+      if (hasEvents)
+        context.launchText(ne: 'कार्यक्रम छन्', en: 'Has family events'),
+    ].join(', ');
+    return Semantics(
+      key: ValueKey('bs-calendar-day-${day.iso}'),
+      selected: selected,
+      button: true,
+      label: label,
+      onTap: () => _select(day),
+      child: ExcludeSemantics(
+        child: Material(
+          color: selected ? colors.primaryContainer : Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: isToday ? BorderSide(color: colors.primary) : BorderSide.none,
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _select(day),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(context.bsNumber(number),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight:
+                                isToday || selected ? FontWeight.bold : null,
+                            color: selected
+                                ? colors.onPrimaryContainer
+                                : colors.onSurface,
+                          )),
+                    ),
+                    const SizedBox(height: 3),
+                    SizedBox(
+                        height: 6,
+                        child: hasEvents
+                            ? Icon(Icons.circle, size: 6, color: colors.primary)
+                            : null),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

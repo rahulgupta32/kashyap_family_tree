@@ -19,7 +19,7 @@ import {
 } from '@nestjs/common';
 import { readPersonalProfile, validatePersonalProfile } from './profile-onboarding';
 import { DatabaseService } from '../../database/database.service';
-import { PersonRepository } from '../../database/repositories/person.repository';
+import { PersonRecord, PersonRepository } from '../../database/repositories/person.repository';
 import { BranchRepository } from '../../database/repositories/branch.repository';
 import { UserRepository } from '../../database/repositories/user.repository';
 import { AuditOutboxRepository } from '../../database/repositories/audit-outbox.repository';
@@ -35,6 +35,8 @@ import {
 import * as crypto from 'crypto';
 import { MediaStorageService } from '../../media/media-storage.service';
 import { attachedEvidenceAccess } from '../../media/evidence-access.policy';
+
+const defaultAccountPrivacy = 'PRIVATE';
 
 export interface MediaUploadResult {
   assetId: string;
@@ -104,15 +106,15 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
     const accountProfile = typeof user.unlinked_profile === 'string'
       ? JSON.parse(user.unlinked_profile) : (user.unlinked_profile || {});
     const personalProfile = readPersonalProfile(accountProfile.personalProfile);
-    let personDobVisibility: string | undefined;
+    let linkedPerson: PersonRecord | null = null;
     if (user.person_id) {
       let person = await this.personRepo.findById(user.person_id, false, client);
       if (!person) {
-        const resolved = await this.personRepo.resolveCanonicalPerson(user.person_id);
+        const resolved = await this.personRepo.resolveCanonicalPerson(user.person_id, client);
         person = resolved.person;
       }
       if (person) {
-        personDobVisibility = person.dob_visibility;
+        linkedPerson = person;
         const names = await this.personRepo.findNamesByPersonId(person.id, client);
         const primaryNe = names.find((n) => n.language === 'ne' && n.is_primary)?.full_name || names[0]?.full_name;
         const primaryEn = names.find((n) => n.language === 'en' && n.is_primary)?.full_name || names[0]?.full_name;
@@ -164,10 +166,10 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
 
     const rawPrivacy = user.privacy_settings || {};
     const privacy: PrivacySettingsDto & { dobVisibility: string } = {
-      profileVisibility: rawPrivacy.profileVisibility || 'VERIFIED_COMMUNITY',
-      contactVisibility: rawPrivacy.contactVisibility || 'IMMEDIATE_FAMILY',
-      addressVisibility: rawPrivacy.addressVisibility || 'IMMEDIATE_FAMILY',
-      dobVisibility: personDobVisibility ?? rawPrivacy.dobVisibility ?? 'VERIFIED_COMMUNITY',
+      profileVisibility: linkedPerson?.profile_visibility ?? rawPrivacy.profileVisibility ?? defaultAccountPrivacy,
+      contactVisibility: linkedPerson?.phone_visibility ?? rawPrivacy.contactVisibility ?? defaultAccountPrivacy,
+      addressVisibility: linkedPerson?.address_visibility ?? rawPrivacy.addressVisibility ?? defaultAccountPrivacy,
+      dobVisibility: linkedPerson?.dob_visibility ?? rawPrivacy.dobVisibility ?? defaultAccountPrivacy,
     };
 
     let avatarUrl: string | undefined;
@@ -349,10 +351,10 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
       )).rows[0] : undefined;
       const saved = existing.privacy_settings || {};
       const previous = {
-        profileVisibility: person?.profile_visibility ?? saved.profileVisibility ?? 'VERIFIED_COMMUNITY',
-        contactVisibility: person?.phone_visibility ?? saved.contactVisibility ?? 'IMMEDIATE_FAMILY',
-        addressVisibility: person?.address_visibility ?? saved.addressVisibility ?? 'IMMEDIATE_FAMILY',
-        dobVisibility: person?.dob_visibility ?? saved.dobVisibility ?? 'VERIFIED_COMMUNITY',
+        profileVisibility: person?.profile_visibility ?? saved.profileVisibility ?? defaultAccountPrivacy,
+        contactVisibility: person?.phone_visibility ?? saved.contactVisibility ?? defaultAccountPrivacy,
+        addressVisibility: person?.address_visibility ?? saved.addressVisibility ?? defaultAccountPrivacy,
+        dobVisibility: person?.dob_visibility ?? saved.dobVisibility ?? defaultAccountPrivacy,
       };
       const effective = {
         profileVisibility: dto.profileVisibility ?? previous.profileVisibility,
@@ -360,11 +362,27 @@ export class ProfileService implements OnModuleInit, OnModuleDestroy {
         addressVisibility: dto.addressVisibility ?? previous.addressVisibility,
         dobVisibility: dto.dobVisibility ?? previous.dobVisibility,
       };
+      // Community sharing also checks the account scopes. Keep any stricter
+      // account setting when a linked member edits a different field.
+      const accountScope = (key: keyof typeof effective) => {
+        const account = saved[key] ?? defaultAccountPrivacy;
+        if (dto[key] !== undefined || !person) return effective[key];
+        const accountRank = scopes.indexOf(account);
+        const personRank = scopes.indexOf(effective[key]);
+        if (accountRank < 0 || personRank < 0) return defaultAccountPrivacy;
+        return accountRank > personRank ? account : effective[key];
+      };
+      const effectiveAccount = {
+        profileVisibility: accountScope('profileVisibility'),
+        contactVisibility: accountScope('contactVisibility'),
+        addressVisibility: accountScope('addressVisibility'),
+        dobVisibility: accountScope('dobVisibility'),
+      };
       const updatedUserRes = await txClient.query(
         `UPDATE user_accounts 
          SET privacy_settings = $1, updated_at = NOW() 
          WHERE id = $2 RETURNING person_id`,
-        [JSON.stringify(effective), userId],
+        [JSON.stringify(effectiveAccount), userId],
       );
       const user = updatedUserRes.rows[0];
       if (!user) throw new NotFoundException('User not found');

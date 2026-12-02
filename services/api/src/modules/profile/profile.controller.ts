@@ -99,11 +99,7 @@ export class ProfileController {
   @UseGuards(JwtAuthGuard)
   async getPrivacy(@CurrentUser() user: AuthenticatedUser): Promise<PrivacySettingsDto> {
     const profile = await this.profileService.getMe(user.id);
-    return profile.privacy || {
-      profileVisibility: 'VERIFIED_COMMUNITY',
-      contactVisibility: 'IMMEDIATE_FAMILY',
-      addressVisibility: 'IMMEDIATE_FAMILY',
-    };
+    return profile.privacy;
   }
 
   @Put('privacy')

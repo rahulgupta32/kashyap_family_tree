@@ -46,6 +46,38 @@ void main() {
     expect(find.byKey(const ValueKey('claim-withdraw')), findsNothing);
   });
 
+  testWidgets(
+      'pending changes to a verified family link only after a fresh read',
+      (tester) async {
+    final jwt = 'fixture.${base64Url.encode(utf8.encode(jsonEncode({'sub': 'owner'})))}.fixture';
+    var reads = 0;
+    final api = GenealogyApiService(client: MockClient((request) async {
+      expect(request.method, 'GET');
+      return jsonResponse({
+        'id': 'claim',
+        'claimantUserId': 'owner',
+        'status': ++reads == 1 ? 'PENDING_TIER2' : 'APPROVED',
+        'tier1ReviewedBy': 'private-reviewer',
+      });
+    }))
+      ..setAuthToken(jwt);
+    addTearDown(api.dispose);
+
+    await tester.pumpWidget(
+        MaterialApp(home: ClaimStatusScreen(claimId: 'claim', api: api)));
+    await tester.pumpAndSettle();
+    final verified = find.textContaining('Your family link is verified');
+    expect(find.textContaining('An independent reviewer'), findsOneWidget);
+    expect(verified, findsNothing);
+
+    await tester.tap(find.text(claimLabels['statusRefresh']!));
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(verified, findsOneWidget);
+    expect(find.byIcon(Icons.verified_outlined), findsOneWidget);
+    expect(find.textContaining('private-reviewer'), findsNothing);
+  });
+
   for (final tier in ['tier1', 'tier2']) {
     testWidgets(
         '$tier rejection shows claimant feedback and safe next action without reviewer identity',

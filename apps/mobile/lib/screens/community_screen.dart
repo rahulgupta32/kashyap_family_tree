@@ -1,5 +1,7 @@
 import '../services/review_features.dart';
 import 'comment_cases_screen.dart';
+import 'social_membership.dart';
+import '../localization/launch_copy.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/services.dart';
@@ -10,7 +12,14 @@ import '../services/genealogy_api_service.dart';
 class CommunityScreen extends StatefulWidget {
   final GenealogyApiService apiService;
   final bool reelsOnly;
-  const CommunityScreen({super.key, required this.apiService, this.reelsOnly = false});
+  final VoidCallback? onFindFamily, onSignIn;
+  const CommunityScreen({
+    super.key,
+    required this.apiService,
+    this.reelsOnly = false,
+    this.onFindFamily,
+    this.onSignIn,
+  });
   @override
   State<CommunityScreen> createState() => _CommunityScreenState();
 }
@@ -22,12 +31,43 @@ class _CommunityScreenState extends State<CommunityScreen> {
   bool _loading = true, _busy = false, _queue = false;
   String? _error, _notice;
   bool _canCompose = false, _canModerate = true;
+  SocialAccess _access = SocialAccess.checking;
   int _loadRevision = 0;
+  late final int _session;
+  bool get _current => mounted && widget.apiService.pushSessionGeneration == _session;
   @override
-  void initState() { super.initState(); _reels = widget.reelsOnly; _load(); }
+  void initState() {
+    super.initState();
+    _session = widget.apiService.pushSessionGeneration;
+    widget.apiService.sessionChanges.addListener(_sessionChanged);
+    _reels = widget.reelsOnly;
+    _load();
+  }
+
+  void _sessionChanged() {
+    setState(() {
+      _posts = [];
+      _access = SocialAccess.signedOut;
+      _canCompose = false;
+      _loading = false;
+      _error = _notice = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.apiService.sessionChanges.removeListener(_sessionChanged);
+    super.dispose();
+  }
 
   Future<void> _load() async {
+    if (!_current) return;
+    final api = widget.apiService;
     final revision = ++_loadRevision;
+    if (api.authToken == null) {
+      _sessionChanged();
+      return;
+    }
     final reels = _reels;
     final queue = _queue;
     setState(() {
@@ -37,15 +77,17 @@ class _CommunityScreenState extends State<CommunityScreen> {
     try {
       final rows = await widget.apiService.requestJson(
         reels ? '/community/reels' : '/community/posts?queue=$queue',
+        boundAccountId: api.chatAccountId,
       ) as List;
-      if (!mounted || revision != _loadRevision) return;
+      if (!_current || revision != _loadRevision) return;
       setState(() {
         _posts = rows;
+        _access = SocialAccess.admitted;
         _canCompose = !queue;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted || revision != _loadRevision) return;
+      if (!_current || revision != _loadRevision) return;
       final failure = error is ApiRequestException ? error : null;
       if (queue && failure?.statusCode == 403) {
         setState(() {
@@ -55,38 +97,51 @@ class _CommunityScreenState extends State<CommunityScreen> {
         await _load();
         return;
       }
-      final membershipRequired = failure?.statusCode == 403 &&
-          failure?.message == 'Verified community membership is required';
-      final signInRequired = failure?.statusCode == 401 ||
-          widget.apiService.authToken == null;
+      var access = socialAccessFailure(error);
+      if (access == SocialAccess.unknown) access = await readSocialMembership(api);
+      if (!_current || revision != _loadRevision) return;
       final reelsDisabled = reels && failure?.statusCode == 404 &&
           failure?.message == 'Reels unavailable';
       setState(() {
         _posts = [];
         _canCompose = false;
         _loading = false;
-        if (signInRequired) {
-          _error = 'हेर्न साइन इन गर्नुहोस्। · Sign in to view this feed.';
-        } else if (membershipRequired) {
-          _error = 'प्रमाणित सदस्यता आवश्यक छ। · A branch administrator '
-              'must verify your membership before you can use this feed.';
+        _access = access;
+        if (access != SocialAccess.failed) {
+          _error = null;
         } else if (reelsDisabled) {
-          _error = 'रिल अहिले उपलब्ध छैन। · Reels are currently turned off. '
-              'Contact your administrator for access.';
+          _error = context.launchText(
+            ne: 'रिल्स अहिले बन्द छन्। पछि फेरि हेर्नुहोस्।',
+            en: 'Reels are currently turned off. Check back later.',
+          );
         } else {
           _error = reels
-              ? 'Family reels could not load. Check your connection and retry.'
-              : 'Community posts could not load. Check your connection and retry.';
+              ? context.launchText(
+                  ne: 'रिल्स लोड हुन सकेन। फेरि प्रयास गर्नुहोस्।',
+                  en: 'Family reels could not load. Check your connection and retry.')
+              : context.launchText(
+                  ne: 'पोस्ट लोड हुन सकेन। फेरि प्रयास गर्नुहोस्।',
+                  en: 'Community posts could not load. Check your connection and retry.');
         }
       });
     }
   }
 
   Future<void> _action(Future<void> Function() work) async {
+    if (!_current || _busy || _access != SocialAccess.admitted) return;
     setState(() { _busy = true; _error = null; });
     try { await work(); await _load(); }
-    catch (e) { if (mounted) { setState(() => _error = e.toString()); } }
-    finally { if (mounted) { setState(() => _busy = false); } }
+    catch (error) {
+      if (!_current) return;
+      final access = socialAccessFailure(error);
+      if (access == SocialAccess.signedOut || access == SocialAccess.unknown) {
+        await _load();
+      } else {
+        setState(() => _error = error.toString());
+      }
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
   }
 
   Future<void> _compose() async {
@@ -115,7 +170,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
     try {
       if(remove){
         final result=await Navigator.push<Map<String,dynamic>>(context,MaterialPageRoute(builder:(_)=>_ReviewEditor(title:post['title'] as String,review:false,mediaChange:true)));
-        if(result==null||!mounted){return;}
+        if(result==null||!_current){return;}
         await widget.apiService.communityMedia('/posts/${post['id']}/media',owner,method:'DELETE',data:{'version':post['version'],'reason':result['reason']});await _load();
       }else if(retry){await widget.apiService.communityMedia('/posts/${post['id']}/media/${post['media']['assetId']}/retry',owner,method:'POST');}
       else {
@@ -133,7 +188,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
   Future<void> _sharing(Map post) async {
     final owner=widget.apiService.chatAccountId;if(owner==null){return;}
     final result=await Navigator.push<Map<String,dynamic>>(context,MaterialPageRoute(builder:(_)=>_CommunitySharingEditor(post:post)));
-    if(result==null||!mounted){return;}
+    if(result==null||!_current){return;}
     await _action(() async {await widget.apiService.communityMedia('/posts/${post['id']}/sharing',owner,method:'PUT',data:result);});
   }
 
@@ -174,47 +229,83 @@ class _CommunityScreenState extends State<CommunityScreen> {
     final uploaded = await Navigator.push<bool>(context, MaterialPageRoute(
       builder: (_) => _ReelEditor(api: widget.apiService),
     ));
-    if (mounted && uploaded == true) {
+    if (_current && uploaded == true) {
       setState(() => _notice = 'Reel sent for moderation');
       await _load();
     }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.reelsOnly ? 'Reels' : 'समुदाय (Community)'), actions: [
-      IconButton(tooltip: 'Refresh', onPressed: _busy ? null : _load, icon: const Icon(Icons.refresh)),
+  Widget build(BuildContext context) {
+    final admitted = _access == SocialAccess.admitted;
+    final showMembership = !admitted && _error == null;
+    final compose = _reels
+        ? context.launchText(ne: 'रिल अपलोड गर्नुहोस्', en: 'Upload reel')
+        : context.launchText(ne: 'पोस्ट लेख्नुहोस्', en: 'Create post');
+    final purpose = _reels
+        ? context.launchText(
+            ne: 'परिवारका छोटा भिडियो र सम्झनाहरू हेर्नुहोस्।',
+            en: 'Watch and share short videos from family members.')
+        : context.launchText(
+            ne: 'पारिवारिक सूचना, समाचार र सम्झनाहरू हेर्नुहोस्।',
+            en: 'See announcements, updates, and memories shared by family members.');
+    return Scaffold(
+    appBar: AppBar(title: Text(widget.reelsOnly
+      ? context.launchText(ne: 'रिल्स', en: 'Reels')
+      : context.launchText(ne: 'समुदाय', en: 'Community')), actions: [
+      IconButton(tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel, onPressed: _busy || _loading ? null : _load, icon: const Icon(Icons.refresh)),
     ]),
     floatingActionButton: !_canCompose || _loading ? null : FloatingActionButton.extended(
-      tooltip: _reels ? 'Upload reel' : 'Create post',
+      tooltip: compose,
       onPressed: _busy ? null : (_reels ? _composeReel : _compose),
       icon: const Icon(Icons.add),
-      label: Text(_reels ? 'Upload reel' : 'Create post'),
+      label: Text(compose),
     ),
     body: _loading ? const Center(child: CircularProgressIndicator()) : RefreshIndicator(
-      onRefresh: _load, child: ListView(
+      onRefresh: _busy ? () async {} : _load, child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 90), children: [
+        if (showMembership) SocialMembershipCard(
+          api: widget.apiService,
+          access: _access,
+          purpose: purpose,
+          onRefresh: _load,
+          onFindFamily: widget.onFindFamily,
+          onSignIn: widget.onSignIn,
+        ),
         if (_error != null) HeritageEmpty(
           icon: Icons.info_outline,
           message: _error!,
           action: TextButton(onPressed: _busy ? null : _load,
-            child: Text(_reels ? 'Retry reels' : 'Retry community')),
+                        child: Text(_reels
+              ? context.launchText(ne: 'रिल्स फेरि लोड गर्नुहोस्', en: 'Retry reels')
+              : context.launchText(ne: 'समुदाय फेरि लोड गर्नुहोस्', en: 'Retry community'))),
         ),
-        if (_notice != null) Text(_notice!, style: const TextStyle(color: Colors.green)),
-        if (!widget.reelsOnly && (_error == null || _reels)) Wrap(spacing: 8, children: [
+        if (admitted && _notice != null) Text(_notice!, style: const TextStyle(color: Colors.green)),
+        if (!widget.reelsOnly && (admitted || (_reels && !showMembership))) Wrap(spacing: 8, children: [
           ChoiceChip(label: const Text('समाचार (Feed)'), selected: !_queue && !_reels, onSelected: _busy ? null : (_) => _selectFeed()),
           if (_reelsEnabled) ChoiceChip(label: const Text('भिडियो (Reels)'), selected: _reels, onSelected: _busy ? null : (_) => _selectFeed(reels: true)),
           if (_canModerate && _error == null)
             ChoiceChip(label: const Text('समीक्षा (Moderation)'), selected: _queue, onSelected: _busy ? null : (_) => _selectFeed(queue: true)),
         ]),
-        if (!_reels && _error == null)
-          const HeritageHeading('Our community', subtitle:'समाचार, सम्झना र पारिवारिक सम्बन्ध।', icon: Icons.groups_outlined),
-        if (_posts.isEmpty && _error == null) HeritageEmpty(
+        if (admitted && !_queue)
+          HeritageHeading(
+            _reels ? context.launchText(ne: 'पारिवारिक भिडियो', en: 'Family reels')
+                : context.launchText(ne: 'हाम्रो समुदाय', en: 'Our community'),
+            subtitle: purpose,
+            icon: _reels ? Icons.video_library_outlined : Icons.groups_outlined,
+          ),
+        if (admitted && _posts.isEmpty && _error == null) HeritageEmpty(
           icon: _reels ? Icons.video_library_outlined : Icons.forum_outlined,
           message: _reels
-              ? 'अहिले देखिने रिल छैन · No family reels to show yet'
-              : _queue ? 'No posts awaiting review' : 'कुनै पोस्ट छैन (No posts yet)'),
+              ? context.launchText(
+                  ne: 'अहिले कुनै पारिवारिक रिल छैन। भिडियो पठाएपछि समीक्षकले हेर्नुहुनेछ।',
+                  en: 'No family reels to show yet. New videos go through moderation.')
+              : _queue
+                  ? context.launchText(ne: 'समीक्षा गर्न बाँकी पोस्ट छैन।', en: 'No posts awaiting review')
+                  : context.launchText(
+                      ne: 'अहिलेसम्म कुनै पोस्ट छैन। पारिवारिक समाचार लेखेर सुरु गर्नुहोस्।',
+                      en: 'No posts yet. Share a family update to get started.')),
         ..._posts.map((p) => Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(p['title'] as String, style: Theme.of(context).textTheme.titleMedium),
@@ -273,6 +364,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
           ])))),
       ])),
   );
+  }
 }
 
 class _PostEditor extends StatefulWidget {

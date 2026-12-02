@@ -151,7 +151,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final calendar = find.byTooltip('Calendar');
-    final notifications = find.byTooltip('सूचनाहरू (Notifications)');
+    final notifications = find.byTooltip('Notifications');
     expect(find.descendant(of: find.byType(AppBar), matching: calendar),
         findsOneWidget);
     expect(tester.getCenter(calendar).dx, lessThan(tester.getCenter(notifications).dx));

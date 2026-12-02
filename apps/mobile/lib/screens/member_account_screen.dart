@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../localization/launch_copy.dart';
 import '../services/genealogy_api_service.dart';
 import '../widgets/heritage.dart';
 import '../widgets/profile_photo_editor.dart';
@@ -24,50 +25,65 @@ class MemberAccountScreen extends StatefulWidget {
 }
 
 class _MemberAccountScreenState extends State<MemberAccountScreen> {
+  late final GenealogyApiService _api;
   late final int _session;
   Map<String, dynamic>? _profile;
-  String? _error;
-  bool get _current => mounted && widget.api.pushSessionGeneration == _session;
+  bool _loadFailed = false;
+  bool _showPhone = false;
+  bool get _current =>
+      mounted &&
+      identical(widget.api, _api) &&
+      _api.pushSessionGeneration == _session;
   @override
   void initState() {
     super.initState();
-    _session = widget.api.pushSessionGeneration;
-    widget.api.sessionChanges.addListener(_sessionChanged);
+    _api = widget.api;
+    _session = _api.pushSessionGeneration;
+    _api.sessionChanges.addListener(_sessionChanged);
     if (widget.api.authToken != null) _load();
   }
 
   @override
   void dispose() {
-    widget.api.sessionChanges.removeListener(_sessionChanged);
+    _api.sessionChanges.removeListener(_sessionChanged);
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant MemberAccountScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.api, oldWidget.api)) _sessionChanged();
   }
 
   void _sessionChanged() {
     if (mounted && !_current) {
       setState(() {
         _profile = null;
-        _error = null;
+        _showPhone = false;
+        _loadFailed = false;
       });
     }
   }
 
   Future<void> _load() async {
+    if (!_current || _api.authToken == null) return;
     try {
       final profile = await widget.api.getMyProfile();
       if (_current) {
         setState(() {
           _profile = profile;
-          _error = null;
+          _loadFailed = false;
         });
       }
     } catch (_) {
       if (_current) {
-        setState(() => _error = 'प्रोफाइल उपलब्ध छैन। (Profile unavailable)');
+        setState(() => _loadFailed = true);
       }
     }
   }
 
   Future<void> _open(Widget page) async {
+    if (!_current || _api.authToken == null) return;
     await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
     if (_current && widget.api.authToken != null) _load();
   }
@@ -80,42 +96,55 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final copy = context.launchText;
     if (!_current) {
-      return const Scaffold(
-          body: Center(child: Text('सत्र बदलियो (Session changed)')));
+      return Scaffold(
+        body: Center(
+            child: Text(copy(ne: 'सत्र बदलियो।', en: 'Your session changed.'))),
+      );
     }
     if (widget.api.authToken == null) {
       return Scaffold(
-          appBar: AppBar(title: const Text('My Profile')),
+          appBar:
+              AppBar(title: Text(copy(ne: 'मेरो प्रोफाइल', en: 'My profile'))),
           body: Padding(
               padding: const EdgeInsets.all(24),
               child: HeritageEmpty(
                   icon: Icons.person_outline,
-                  message:
-                      'आफ्नो प्रोफाइल हेर्न साइन इन गर्नुहोस्। (Sign in to view your profile.)',
+                  message: copy(
+                      ne: 'आफ्नो प्रोफाइल हेर्न साइन इन गर्नुहोस्।',
+                      en: 'Sign in to view your profile.'),
                   action: TextButton(
                       onPressed: widget.onSignIn,
-                      child: const Text('Sign in')))));
+                      child: Text(
+                          copy(ne: 'साइन इन गर्नुहोस्', en: 'Sign in'))))));
     }
     final person = _profile?['person'] as Map? ?? {};
     final personalProfile = _profile?['personalProfile'];
-    final selfBirth = personalProfile is Map ? personalProfile['birthDate'] : null;
-    final name = person['primaryNameNepali']?.toString().isNotEmpty == true
-        ? person['primaryNameNepali'].toString()
-        : person['primaryNameEnglish']?.toString() ?? '';
+    final selfBirth =
+        personalProfile is Map ? personalProfile['birthDate'] : null;
+    final preferredName =
+        person[context.usesNepali ? 'primaryNameNepali' : 'primaryNameEnglish'];
+    final otherName =
+        person[context.usesNepali ? 'primaryNameEnglish' : 'primaryNameNepali'];
+    final name = preferredName is String && preferredName.trim().isNotEmpty
+        ? preferredName
+        : otherName?.toString() ?? '';
+    final personId = _profile?['personId'] as String?;
+    final phone = _profile?['phoneNumber'] as String? ?? '';
     return Scaffold(
         appBar:
-            AppBar(title: const Text('मेरो प्रोफाइल (My Profile)'), actions: [
-          TextButton(
-              onPressed: () =>
-                  _open(ProfilePrivacyScreen(apiService: widget.api)),
-              child: const Text('Edit')),
-        ]),
-        body: _error != null
+            AppBar(title: Text(copy(ne: 'मेरो प्रोफाइल', en: 'My profile'))),
+        body: _loadFailed
             ? Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text(_error!),
-                TextButton(onPressed: _load, child: const Text('Retry')),
+                Text(copy(
+                    ne: 'प्रोफाइल खोल्न सकिएन।',
+                    en: 'We couldn’t open your profile.')),
+                TextButton(
+                    onPressed: _load,
+                    child: Text(
+                        copy(ne: 'फेरि प्रयास गर्नुहोस्', en: 'Try again'))),
               ]))
             : _profile == null
                 ? const Center(child: CircularProgressIndicator())
@@ -136,7 +165,9 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
                                       const SizedBox(height: 14),
                                       Text(
                                           name.isEmpty
-                                              ? 'मेरो खाता (My account)'
+                                              ? copy(
+                                                  ne: 'मेरो खाता',
+                                                  en: 'My account')
                                               : name,
                                           textAlign: TextAlign.center,
                                           style: Theme.of(context)
@@ -144,9 +175,13 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
                                               .headlineSmall),
                                       const SizedBox(height: 8),
                                       Text(
-                                          _profile!['personId'] == null
-                                              ? 'प्रोफाइल दाबी बाँकी · Profile not linked'
-                                              : 'वंशावलीसँग जोडिएको · Linked to genealogy',
+                                          personId == null
+                                              ? copy(
+                                                  ne: 'परिवारसँग जोड्न बाँकी',
+                                                  en: 'Family link incomplete')
+                                              : copy(
+                                                  ne: 'वंशावलीसँग जोडिएको',
+                                                  en: 'Linked to genealogy'),
                                           style: Theme.of(context)
                                               .textTheme
                                               .bodySmall),
@@ -155,33 +190,75 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
                                             label: Text(
                                                 'पुस्ता · Generation ${person['generation']}')),
                                     ])))),
+                        if (personId == null)
+                          Card(
+                            child: Column(
+                              children: [
+                                ListTile(
+                                  title: Text(copy(
+                                      ne: 'परिवारसँग जोडिनुहोस्',
+                                      en: 'Connect with your family')),
+                                  subtitle: Text(copy(
+                                    ne: 'निमन्त्रणा छ भने प्रयोग गर्नुहोस्। अनुरोध पठाइसक्नुभएको छ भने त्यसको स्थिति हेर्नुहोस्।',
+                                    en: 'Use a family invitation if you have one. If you already sent a request, check its status.',
+                                  )),
+                                ),
+                                _link(
+                                    Icons.link,
+                                    copy(
+                                        ne:
+                                            'परिवारको निमन्त्रणा स्वीकार गर्नुहोस्',
+                                        en: 'Accept family invitation'),
+                                    () => _open(PersonInvitationScreen(
+                                        api: widget.api))),
+                                _link(
+                                    Icons.assignment_ind_outlined,
+                                    copy(
+                                        ne: 'जोडिने अनुरोधको स्थिति',
+                                        en: 'Check family link requests'),
+                                    () =>
+                                        _open(MyClaimsScreen(api: widget.api))),
+                              ],
+                            ),
+                          ),
                         const HeritageHeading('खाता · Account'),
-                        Card(child: _link(Icons.edit_note, 'मेरा संशोधनहरू (My change requests)', () => _open(MyChangeRequestsScreen(api:widget.api)))),
+                        Card(
+                            child: _link(
+                                Icons.edit_note,
+                                'मेरा संशोधनहरू (My change requests)',
+                                () => _open(
+                                    MyChangeRequestsScreen(api: widget.api)))),
                         Card(
                             child: Column(children: [
+                          if (personId != null)
+                            _link(
+                                Icons.assignment_ind_outlined,
+                                copy(ne: 'मेरा दाबीहरू', en: 'My claims'),
+                                () => _open(MyClaimsScreen(api: widget.api))),
                           _link(
-                              Icons.assignment_ind_outlined,
-                              'मेरा दाबीहरू (My claims)',
-                              () => _open(MyClaimsScreen(api: widget.api))),
-                          _link(
-                              Icons.privacy_tip_outlined,
-                              'प्रोफाइल तथा गोपनीयता (Profile Privacy)',
+                              Icons.lock_outline,
+                              copy(
+                                  ne: 'प्रोफाइल र गोपनीयता',
+                                  en: 'Profile privacy'),
                               () => _open(ProfilePrivacyScreen(
                                   apiService: widget.api))),
-                          _link(
-                              Icons.mail_outline,
-                              'इमेल जोड्नुहोस् (Link email)',
-                              () => _open(SignInScreen(
-                                  apiService: widget.api,
-                                  linkEmail: true,
-                                  onSignedIn: () => Navigator.pop(context),
-                                  onBrowsePublic: () {}))),
+                          if (_profile?['isPhoneVerified'] == true)
+                            _link(
+                                Icons.mail_outline,
+                                'इमेल जोड्नुहोस् (Link email)',
+                                () => _open(SignInScreen(
+                                    apiService: widget.api,
+                                    linkEmail: true,
+                                    onSignedIn: () => Navigator.pop(context),
+                                    onBrowsePublic: () {}))),
                         ])),
                         const HeritageHeading(
                             'व्यक्तिगत विवरण · Personal information'),
                         Card(
                             child: Column(children: [
-                          if (_profile!['personId'] == null && selfBirth is Map && selfBirth['value'] is String)
+                          if (_profile!['personId'] == null &&
+                              selfBirth is Map &&
+                              selfBirth['value'] is String)
                             _detail(Icons.cake_outlined, 'जन्म (Born)',
                                 '${selfBirth['value']} ${selfBirth['calendar']}'),
                           if (person['birthDateBs'] != null ||
@@ -194,22 +271,41 @@ class _MemberAccountScreenState extends State<MemberAccountScreen> {
                               person['currentAddress']?.toString()),
                           _detail(Icons.work_outline, 'पेशा (Occupation)',
                               person['occupation']?.toString()),
-                          _detail(Icons.phone_outlined, 'मोबाइल (Mobile)',
-                              _profile!['phoneNumber']?.toString()),
+                          if (phone.isNotEmpty)
+                            ListTile(
+                              leading:
+                                  const Icon(Icons.phone_outlined, size: 18),
+                              title: Text(
+                                  copy(ne: 'फोन नम्बर', en: 'Phone number')),
+                              subtitle: Text(_showPhone ? phone : '••••••••'),
+                              trailing: IconButton(
+                                tooltip: _showPhone
+                                    ? copy(
+                                        ne: 'फोन नम्बर लुकाउनुहोस्',
+                                        en: 'Hide phone number')
+                                    : copy(
+                                        ne: 'फोन नम्बर देखाउनुहोस्',
+                                        en: 'Show phone number'),
+                                onPressed: () {
+                                  if (_current && _api.authToken != null) {
+                                    setState(() => _showPhone = !_showPhone);
+                                  }
+                                },
+                                icon: Icon(_showPhone
+                                    ? Icons.visibility_off_outlined
+                                    : Icons.visibility_outlined),
+                              ),
+                            ),
                         ])),
                         const HeritageHeading('वंशावली · Genealogy'),
                         Card(
                             child: Column(children: [
-                          if (_profile!['personId'] == null)
-                            _link(Icons.link,
-                              'परिवारको निमन्त्रणा स्वीकार गर्नुहोस् (Accept family invitation)',
-                              () => _open(PersonInvitationScreen(api: widget.api))),
-                          if (_profile!['personId'] is String)
+                          if (personId != null)
                             _link(
                                 Icons.account_tree_outlined,
                                 'मेरो रुख (My tree)',
                                 () => _open(ReadOnlyTreeScreen(
-                                    rootPersonId: _profile!['personId'],
+                                    rootPersonId: personId,
                                     apiService: widget.api))),
                           _link(
                               Icons.people_outline,

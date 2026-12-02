@@ -185,7 +185,10 @@ void main() {
       await press(
           tester, find.widgetWithText(TextButton, calendarLabels['save']!));
       await until(tester, find.byType(CalendarEventDetailScreen),
-          ready: () => find.byType(AlertDialog).evaluate().isEmpty);
+          ready: () => find
+              .byKey(const ValueKey('calendar-create-form'))
+              .evaluate()
+              .isEmpty);
       expect(transport.cancellationStatus, inInclusiveRange(200, 299),
           reason: 'Cancellation must have a real successful server response');
       final saved = await api('/calendar/events/$id', token: service.authToken);

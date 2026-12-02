@@ -8,11 +8,16 @@ import 'package:http/testing.dart';
 import 'package:kashyap_mobile/localization/claim_labels.dart';
 import 'package:kashyap_mobile/screens/claim_profile_screen.dart';
 import 'package:kashyap_mobile/screens/claim_status_screen.dart';
+import 'package:kashyap_mobile/screens/my_claims_screen.dart';
 import 'package:kashyap_mobile/services/genealogy_api_service.dart';
 import 'native_session_test.dart' show jsonResponse;
 const channel=MethodChannel('kashyap/chat_attachments');
 const asset='11111111-1111-4111-8111-111111111111';
 Future<void> tap(WidgetTester t,Finder finder)async{
+ if (finder.evaluate().isEmpty) {
+   await t.scrollUntilVisible(finder, 200,
+       scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first);
+ }
  // Centre the control and settle scroll/layout changes before hit testing.
  // A failure message can move the retry button after the initial submission.
  await Scrollable.ensureVisible(t.element(finder),alignment:0.5);
@@ -35,13 +40,39 @@ void main(){
    if(request.url.path=='/me/claim-evidence'){uploads.add(jsonDecode(request.body));return jsonResponse({'mediaAssetId':asset,'documentType':'family_photo','quarantineStatus':'CLEAN'});}
    claims.add(jsonDecode(request.body));return claims.length==1?http.Response('{"message":"Private diagnostic"}',503):jsonResponse({'id':'claim','status':'PENDING_TIER1'});
   }))..setAuthToken('old');addTearDown(api.dispose);await form(t,api);
-  final choose=find.widgetWithText(OutlinedButton,claimLabels['upload']!);expect(t.widget<OutlinedButton>(choose).onPressed,isNull);
+  final choose=find.widgetWithText(OutlinedButton,claimLabels['upload']!);
+  await t.scrollUntilVisible(choose,200,scrollable:find.descendant(of:find.byType(ListView),matching:find.byType(Scrollable)).first);
+  expect(t.widget<OutlinedButton>(choose).onPressed,isNull);
   await tap(t,find.byKey(const ValueKey('claim-evidence-notice')));await tap(t,choose);expect(uploads.single,{'mimeType':'image/png','dataBase64':'fixture-bytes','documentType':'family_photo','evidenceNoticeAccepted':true});
   await fill(t);await tap(t,submit());expect(claims.length,1);expect(find.text('Private diagnostic'),findsNothing);
   expect(t.widget<TextField>(find.byKey(const ValueKey('claim-description'))).enabled,isFalse);
   final retry=find.widgetWithText(ElevatedButton,claimLabels['retry']!);await tap(t,retry);expect(claims.length,2);expect(claims[0],claims[1]);
   expect(find.widgetWithText(OutlinedButton,claimLabels['check']!),findsOneWidget);
   expect(claims[0]['creationKey'],matches(RegExp(r'^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$')));expect(claims[0]['evidenceAttachments'],[{'mediaAssetId':asset,'documentType':'family_photo'}]);
+ });
+ testWidgets('unconfirmed duplicate response offers owned history without another submission', (t) async {
+  final paths = <String>[];
+  final api = GenealogyApiService(client: MockClient((request) async {
+    paths.add('${request.method} ${request.url.path}');
+    if (request.method == 'POST') {
+      return http.Response('{"message":"private-duplicate-detail"}', 409);
+    }
+    return jsonResponse({'items': [], 'nextCursor': null});
+  }))..setAuthToken('fixture');
+  addTearDown(api.dispose);
+  await expectLater(api.createProfileClaim({
+    'targetPersonId': 'fictional-person',
+    'relationshipDescription': 'A fictional relationship',
+    'statementOfTruth': true,
+  }), throwsException);
+  await form(t, api);
+
+  await tap(t, find.text('Open my claims'));
+  expect(find.byType(MyClaimsScreen), findsOneWidget);
+  expect(find.text('Submission unconfirmed'), findsOneWidget);
+  expect(find.textContaining('private-duplicate-detail'), findsNothing);
+  expect(api.hasPendingProfileClaim, isTrue);
+  expect(paths, ['POST /claims', 'GET /claims/mine']);
  });
  testWidgets('submitted claim opens fresh delayed correction feedback on a phone',(t)async{
   t.view.physicalSize=const Size(411,731);t.view.devicePixelRatio=1;
@@ -60,6 +91,9 @@ void main(){
   await t.scrollUntilVisible(submit(),200,scrollable:find.descendant(of:find.byType(ListView),matching:find.byType(Scrollable)).first);
   await tap(t,submit());
   expect(creations,1);expect(reads,0);expect(api.hasPendingProfileClaim,isFalse);
+  expect(find.text('Request received'), findsOneWidget);
+  expect(find.byKey(const ValueKey('claim-description')), findsNothing);
+  expect(find.text('PENDING_TIER1'), findsNothing);
   final check=find.widgetWithText(OutlinedButton,claimLabels['check']!);
   await t.scrollUntilVisible(check,200,scrollable:find.descendant(of:find.byType(ListView),matching:find.byType(Scrollable)).first);
   await Scrollable.ensureVisible(t.element(check),alignment:0.5);await t.pumpAndSettle();
@@ -89,6 +123,7 @@ void main(){
  testWidgets('retained submit callback sends once and ignores delayed response after logout',(t)async{
   final pending=Completer<http.Response>();var requests=0;
   final api=GenealogyApiService(client:MockClient((_)async{requests++;return pending.future;}))..setAuthToken('old');addTearDown(api.dispose);await form(t,api);await fill(t);
+  await t.scrollUntilVisible(submit(),200,scrollable:find.descendant(of:find.byType(ListView),matching:find.byType(Scrollable)).first);
   final callback=t.widget<ElevatedButton>(submit()).onPressed!;callback();callback();await t.pump();expect(requests,1);
   api.setAuthToken(null);pending.complete(jsonResponse({'id':'claim','status':'PENDING_TIER1'}));await t.pumpAndSettle();expect(find.text('Private fictional person'),findsNothing);
  });

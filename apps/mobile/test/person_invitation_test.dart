@@ -42,7 +42,8 @@ void main() {
     await tester.tap(find.byKey(const Key('person-invitation-redeem')));
     await tester.pumpAndSettle();
     expect(writes, 1);
-    expect(find.textContaining('Invitation could not be accepted'), findsOneWidget);
+    expect(find.textContaining('This code could not be accepted'), findsOneWidget);
+    expect(find.textContaining('Denied'), findsNothing);
     expect(find.textContaining('Your account is linked'), findsNothing);
   });
   testWidgets('replacement session clears token and cannot inherit a late link result', (tester) async {

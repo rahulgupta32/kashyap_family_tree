@@ -90,7 +90,17 @@ void main() {
     await tester.ensureVisible(find.text('Older calendar events'));await tester.tap(find.text('Older calendar events'));await tester.pumpAndSettle();
     expect(queries.last['before'],'9007199254740993');expect(find.text('Earlier fictional event'),findsOneWidget);
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton,'Older calendar events')).onPressed,isNull);
-    await tester.ensureVisible(find.byType(TextField));await tester.enterText(find.byType(TextField),'2083');await tester.pump();
+    final year = find.byKey(const ValueKey('calendar-filter-year'));
+    await tester.ensureVisible(year);
+    expect(find.byType(TextField), findsNothing,
+        reason: '2058-11-23 cannot be submitted as a year');
+    final selector = tester.widget<DropdownButtonFormField<int>>(year);
+    expect(selector.initialValue, 0);
+    selector.onChanged!(2091);
+    await tester.pump();
+    expect(queries.length, 2);
+    selector.onChanged!(2083);
+    await tester.pump();
     await tester.ensureVisible(find.text('Apply calendar filters'));await tester.tap(find.text('Apply calendar filters'));await tester.pumpAndSettle();
     expect(queries.last,{'yearBs':'2083'});expect(find.text('Latest fictional event'),findsOneWidget);
   });
@@ -148,9 +158,9 @@ void main() {
     await tester.pumpWidget(MaterialApp(home:CalendarBrowseScreen(api:service)));
     await tester.pumpAndSettle();
     expect(find.text('2027-01-01 00:10 · नेपाल समय (Nepal UTC+05:45)'), findsOneWidget);
-    expect(find.text('BS: 2083-05-15'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Tithi: 2083 / 5 · SHUKLA 3 (conversion unavailable)'), 200, scrollable:find.byWidgetPredicate((w)=>w is Scrollable && w.axisDirection==AxisDirection.down));
-    expect(find.text('Tithi: 2083 / 5 · SHUKLA 3 (conversion unavailable)'), findsOneWidget);
+    expect(find.text('15 Bhadra 2083 BS'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Bhadra 2083 BS · Shukla Paksha 3 · Tithi conversion unavailable'), 200, scrollable:find.byWidgetPredicate((w)=>w is Scrollable && w.axisDirection==AxisDirection.down));
+    expect(find.text('Bhadra 2083 BS · Shukla Paksha 3 · Tithi conversion unavailable'), findsOneWidget);
     expect(find.textContaining('2026-12-31T18:25'), findsNothing);
   });
 

@@ -243,8 +243,8 @@ void main() {
     await until(tester, find.byType(TextField));
     const address = 'Fictional Android address';
     await tester.enterText(find.byType(TextField).at(0), address);
-    await press(tester, find.text('सेटिङहरू सुरक्षित गर्नुहोस् (Save Settings)'));
-    await until(tester, find.text('प्रोफाइल तथा गोपनीयता सेटिङ सफलतापूर्वक सुरक्षित गरियो।'));
+    await press(tester, find.byKey(const Key('profile-privacy-save')));
+    await until(tester, find.byKey(const Key('profile-privacy-saved')));
     final unlinked = await service.getMyProfile();
     expect(unlinked['personId'], isNull);
     expect(unlinked['person']['currentAddress'], address);
@@ -345,8 +345,8 @@ void main() {
     await drawer(tester, 'प्रोफाइल तथा गोपनीयता (Profile Privacy)');
     await until(tester, find.byType(TextField));
     await tester.enterText(find.byType(TextField).at(0), address);
-    await press(tester, find.text('सेटिङहरू सुरक्षित गर्नुहोस् (Save Settings)'));
-    await until(tester, find.text('प्रोफाइल तथा गोपनीयता सेटिङ सफलतापूर्वक सुरक्षित गरियो।'));
+    await press(tester, find.byKey(const Key('profile-privacy-save')));
+    await until(tester, find.byKey(const Key('profile-privacy-saved')));
     await back(tester);
     await drawer(tester, 'प्रोफाइल तथा गोपनीयता (Profile Privacy)');
     await until(tester, find.byType(TextField));

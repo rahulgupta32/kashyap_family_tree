@@ -1,0 +1,170 @@
+import 'package:flutter/material.dart';
+import '../localization/launch_copy.dart';
+import '../services/genealogy_api_service.dart';
+import '../widgets/heritage.dart';
+import 'my_claims_screen.dart';
+import 'person_invitation_screen.dart';
+
+enum SocialAccess {
+  checking,
+  admitted,
+  signedOut,
+  unlinked,
+  pending,
+  unknown,
+  failed
+}
+
+SocialAccess socialAccessFailure(Object error) {
+  if (error is ApiRequestException) {
+    if (error.statusCode == 401) return SocialAccess.signedOut;
+    if (error.statusCode == 403 &&
+        error.message == 'Verified community membership is required') {
+      return SocialAccess.unknown;
+    }
+  }
+  return SocialAccess.failed;
+}
+
+Future<SocialAccess> readSocialMembership(GenealogyApiService api) async {
+  try {
+    final result = await api.requestJson('/claims/mine?paged=true',
+        boundAccountId: api.chatAccountId);
+    if (result is! Map || result['items'] is! List) return SocialAccess.unknown;
+    final claims = result['items'] as List;
+    const inReview = {
+      'PENDING_TIER1',
+      'PENDING_TIER2',
+      'RESUBMITTED',
+      'ESCALATED',
+      'CORRECTION_REQUESTED',
+    };
+    if (claims
+        .any((claim) => claim is Map && inReview.contains(claim['status']))) {
+      return SocialAccess.pending;
+    }
+    if (!result.containsKey('nextCursor') ||
+        result['nextCursor'] != null ||
+        claims.any((claim) =>
+            claim is! Map ||
+            claim['status'] is! String ||
+            claim['status'] == 'APPROVED' ||
+            claim['status'] == 'DISPUTED')) {
+      return SocialAccess.unknown;
+    }
+    return SocialAccess.unlinked;
+  } catch (_) {
+    return SocialAccess.unknown;
+  }
+}
+
+class SocialMembershipCard extends StatelessWidget {
+  const SocialMembershipCard({
+    super.key,
+    required this.api,
+    required this.access,
+    required this.purpose,
+    required this.onRefresh,
+    this.onFindFamily,
+    this.onSignIn,
+  });
+
+  final GenealogyApiService api;
+  final SocialAccess access;
+  final String purpose;
+  final Future<void> Function() onRefresh;
+  final VoidCallback? onFindFamily, onSignIn;
+
+  @override
+  Widget build(BuildContext context) {
+    final signedOut = access == SocialAccess.signedOut;
+    final pending = access == SocialAccess.pending;
+    final unlinked = access == SocialAccess.unlinked;
+    final title = switch (access) {
+      SocialAccess.signedOut =>
+        context.launchText(ne: 'साइन इन गर्नुहोस्', en: 'Sign in to continue'),
+      SocialAccess.pending => context.launchText(
+          ne: 'तपाईंको अनुरोध समीक्षामा छ',
+          en: 'Your family link is under review'),
+      SocialAccess.unlinked => context.launchText(
+          ne: 'आफ्नो परिवारसँग जोडिनुहोस्', en: 'Link your family record'),
+      _ => context.launchText(
+          ne: 'सदस्यता प्रमाणीकरण आवश्यक छ', en: 'Verification required'),
+    };
+    final explanation = switch (access) {
+      SocialAccess.signedOut => context.launchText(
+          ne: 'जारी राख्न निमन्त्रणा पाएको इमेलबाट साइन इन गर्नुहोस्।',
+          en: 'Use the email address that received your invitation.'),
+      SocialAccess.pending => context.launchText(
+          ne: 'समीक्षकले तपाईंको अनुरोध हेर्दै हुनुहुन्छ। कुनै विवरण मागिएको छ कि भनेर स्थिति हेर्नुहोस्।',
+          en: 'A reviewer is checking your request. Check its status for any requested details.'),
+      SocialAccess.unlinked => context.launchText(
+          ne: 'वंशावलीमा आफ्नो परिवार खोज्नुहोस् वा सदस्यता जोड्ने निमन्त्रणा प्रयोग गर्नुहोस्।',
+          en: 'Find your family in the lineage or use an invitation to link your record.'),
+      _ => context.launchText(
+          ne: 'यो सुविधा प्रमाणित सदस्यका लागि हो। आफ्नो अनुरोधको स्थिति हेर्नुहोस्।',
+          en: 'A reviewer must verify your membership to use this feature. Check your request status for updates.'),
+    };
+
+    Future<void> open(Widget screen) async {
+      final generation = api.pushSessionGeneration;
+      await Navigator.of(context)
+          .push(MaterialPageRoute<Object?>(builder: (_) => screen));
+      if (context.mounted && api.pushSessionGeneration == generation) {
+        await onRefresh();
+      }
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            HeritageHeading(title,
+                icon: pending ? Icons.schedule : Icons.lock_outline),
+            Text(purpose),
+            const SizedBox(height: 8),
+            Text(explanation),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                if (signedOut && onSignIn != null)
+                  FilledButton(
+                    onPressed: onSignIn,
+                    child: Text(context.launchText(
+                        ne: 'साइन इन गर्नुहोस्', en: 'Sign in')),
+                  ),
+                if (unlinked)
+                  FilledButton(
+                    onPressed: onFindFamily ??
+                        () => open(PersonInvitationScreen(api: api)),
+                    child: Text(onFindFamily != null
+                        ? context.launchText(
+                            ne: 'मेरो परिवार खोज्नुहोस्', en: 'Find my family')
+                        : context.launchText(
+                            ne: 'निमन्त्रणा कोड प्रयोग गर्नुहोस्',
+                            en: 'Use invitation code')),
+                  ),
+                if (!signedOut)
+                  OutlinedButton(
+                    onPressed: () => open(MyClaimsScreen(api: api)),
+                    child: Text(context.launchText(
+                        ne: 'समीक्षा स्थिति हेर्नुहोस्',
+                        en: 'View review status')),
+                  ),
+                TextButton(
+                  onPressed: onRefresh,
+                  child: Text(context.launchText(
+                      ne: 'पहुँच फेरि जाँच्नुहोस्', en: 'Check access again')),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

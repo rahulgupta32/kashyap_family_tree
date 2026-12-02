@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 def validate(env):
     if env.get('KASHYAP_PREVIEW_APPROVED') != 'true':
         raise ValueError('Internal preview approval is required')
+    if env.get('KASHYAP_PREVIEW_EMAIL_ONLY') != 'true':
+        raise ValueError('The approved preview requires invite-only email sign-in')
     endpoint = env.get('KASHYAP_STAGING_API_URL', '')
     url = urlsplit(endpoint)
     host = (url.hostname or '').lower()
@@ -52,6 +54,21 @@ def validate(env):
     return endpoint.rstrip('/'), identity
 
 
+def android_firebase_defines(env):
+    names = ('API_KEY', 'ANDROID_APP_ID', 'MESSAGING_SENDER_ID', 'PROJECT_ID')
+    values = {name: env.get('KASHYAP_PREVIEW_FIREBASE_' + name, '') for name in names}
+    if not any(values.values()) and env.get('KASHYAP_PREVIEW_PUSH_REQUIRED') != 'true':
+        return {}
+    if not all(value and not any(c.isspace() for c in value) for value in values.values()):
+        raise ValueError('Set all four Android Firebase preview variables together')
+    sender = values['MESSAGING_SENDER_ID']
+    if (not re.fullmatch(r'[0-9]+', sender) or
+            not re.fullmatch(r'1:' + sender + r':android:[a-fA-F0-9]+', values['ANDROID_APP_ID'])):
+        raise ValueError('Use the Android Firebase app ID and sender from the same staging project')
+    return {'FIREBASE_API_KEY': values['API_KEY'], 'FIREBASE_APP_ID': values['ANDROID_APP_ID'],
+            'FIREBASE_MESSAGING_SENDER_ID': sender, 'FIREBASE_PROJECT_ID': values['PROJECT_ID']}
+
+
 def verify_readiness(endpoint):
     connection = HTTPSConnection(urlsplit(endpoint).hostname, timeout=10)
     expected = {'status': 'ok', 'database': 'up', 'mediaStorage': 'up',
@@ -76,6 +93,7 @@ def verify_readiness(endpoint):
 
 def main():
     endpoint, identity = validate(os.environ)
+    firebase = android_firebase_defines(os.environ)
     root = Path(__file__).resolve().parents[1]
     if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=root).strip():
         raise ValueError('Commit reviewed source before building a distributable preview')
@@ -94,7 +112,8 @@ def main():
         defines.write_text(json.dumps({
             'API_BASE_URL': endpoint,
             'ENABLE_CHAT_CALL_SIGNALING': 'false',
-            'ENABLE_EMAIL_PILOT': 'true' if env.get('KASHYAP_PREVIEW_EMAIL_ONLY') == 'true' else 'false',
+            'ENABLE_EMAIL_PILOT': 'true',
+            **firebase,
             'ENABLE_COMMUNITY_REELS': 'true' if env.get('KASHYAP_PREVIEW_REELS_ENABLED') == 'true' else 'false',
         }))
         subprocess.run(['flutter', 'pub', 'get', '--enforce-lockfile'], cwd=mobile, env=env, check=True)
@@ -125,6 +144,8 @@ def main():
         'apiOrigin': endpoint, 'buildVerified': True, 'installationVerified': False,
         'signingCertificateSha256': certs[0], 'minimumAndroidApi': int(minimum[1]),
         'ciHttpsReadiness': readiness, 'callingEnabled': False,
+        'emailOnlyBuild': True, 'androidFirebaseConfigured': bool(firebase),
+        'realPushDeliveryVerified': False,
         'stagingConnectivityVerified': False, 'productionAcceptance': False,
     }, indent=2) + '\n')
 

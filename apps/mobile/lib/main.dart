@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'services/genealogy_api_service.dart';
 import 'services/api_endpoint_config.dart';
 import 'services/firebase_push_source.dart';
@@ -43,11 +45,14 @@ class _KashyapAppState extends State<KashyapApp> with WidgetsBindingObserver {
   bool _browsePublic = false;
   bool _accountDeleted = false;
   int _sessionEpoch = 0;
+  static const _languageKey = 'display_language';
+  Locale? _locale;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_restoreLanguage());
     _apiService = widget.apiService ?? GenealogyApiService();
     final firebaseSource = firebasePushConfigured ? FirebasePushSource() : null;
     if (firebaseSource != null) { _push = NativePushLifecycle(_apiService, firebaseSource); }
@@ -75,6 +80,30 @@ class _KashyapAppState extends State<KashyapApp> with WidgetsBindingObserver {
     try { if (await _apiService.restoreSession()) { _resumePush(); } }
     catch (_) { _apiService.setAuthToken(null); }
     if (mounted) { setState(() => _loading = false); _startInboxEvents(); }
+  }
+
+  Future<void> _restoreLanguage() async {
+    try {
+      final language = await SharedPreferencesAsync().getString(_languageKey);
+      if (mounted && _locale == null && (language == 'en' || language == 'ne')) {
+        setState(() => _locale = Locale(language!));
+      }
+    } catch (_) {
+      // The system language remains usable when preferences are unavailable.
+    }
+  }
+
+  void _selectLanguage(Locale locale) {
+    setState(() => _locale = locale);
+    unawaited(_persistLanguage(locale.languageCode));
+  }
+
+  Future<void> _persistLanguage(String languageCode) async {
+    try {
+      await SharedPreferencesAsync().setString(_languageKey, languageCode);
+    } catch (_) {
+      // The in-memory choice continues to work without platform preferences.
+    }
   }
 
   void _startInboxEvents() {
@@ -111,12 +140,16 @@ class _KashyapAppState extends State<KashyapApp> with WidgetsBindingObserver {
       title: 'Nepali Bansawali — नेपाली वंशावली',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme,
+      locale: _locale,
+      supportedLocales: const [Locale('en'), Locale('ne')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       home: _loading ? const Scaffold(body: Center(child: CircularProgressIndicator()))
         : _apiService.authToken != null || _browsePublic
           ? (_apiService.authToken != null
               ? AuthenticatorScreen(apiService: _apiService, child: () => _authenticatedSearch())
               : _personSearch())
           : SignInScreen(apiService: _apiService, accountDeletionConfirmed: _accountDeleted,
+              onLanguageSelected: _selectLanguage,
               onSignedIn: () { setState(() { _browsePublic = false; _accountDeleted = false; _sessionEpoch++; }); _resumePush(); },
               onBrowsePublic: () => setState(() { _browsePublic = true; _accountDeleted = false; })),
     );
@@ -140,6 +173,7 @@ class _KashyapAppState extends State<KashyapApp> with WidgetsBindingObserver {
   Widget _personSearch({bool findFamilyOnOpen = false, bool canFindFamily = false}) =>
       PersonSearchScreen(apiService: _apiService,
               findFamilyOnOpen: findFamilyOnOpen, canFindFamily: canFindFamily,
+              onLanguageSelected: _selectLanguage,
               onSignIn: () => setState(() => _browsePublic = false),
               onEnablePush: _push?.enable,
               onDisablePush: _push?.disable,

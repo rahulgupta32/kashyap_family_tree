@@ -10,78 +10,420 @@ import '../services/chat_outbox.dart';
 import '../models/person.dart';
 import '../theme/app_theme.dart';
 import 'chat_group_management_screen.dart';
+import 'social_membership.dart';
+import '../localization/launch_copy.dart';
+import '../widgets/heritage.dart';
 import '../localization/chat_group_labels.dart';
 
 class ChatScreen extends StatefulWidget {
   final GenealogyApiService apiService;
-  const ChatScreen({super.key, required this.apiService});
+  final VoidCallback? onFindFamily, onSignIn;
+  const ChatScreen({
+    super.key,
+    required this.apiService,
+    this.onFindFamily,
+    this.onSignIn,
+  });
+
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
+
 class _ChatScreenState extends State<ChatScreen> {
-  List<dynamic> _conversations = [];
-  List<PersonSummary> _people = [];
+  List<Map<String, dynamic>> _conversations = [];
   final _query = TextEditingController();
+  SocialAccess _access = SocialAccess.checking;
   String? _error;
-  bool _loading = true, _busy = false;
+  bool _busy = false;
   String _userId = '';
+  late final int _session;
+  int _loadRevision = 0;
+
+  bool get _current => mounted &&
+      widget.apiService.pushSessionGeneration == _session;
+
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() {
+    super.initState();
+    _session = widget.apiService.pushSessionGeneration;
+    widget.apiService.sessionChanges.addListener(_sessionChanged);
+    _load();
+  }
+
+  void _sessionChanged() {
+    setState(() {
+      _access = SocialAccess.signedOut;
+      _conversations = [];
+      _userId = '';
+      _error = null;
+      _query.clear();
+    });
+  }
+
   @override
-  void dispose() { _query.dispose(); super.dispose(); }
+  void dispose() {
+    widget.apiService.sessionChanges.removeListener(_sessionChanged);
+    _query.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!_current) return;
+    final api = widget.apiService;
+    final revision = ++_loadRevision;
+    setState(() {
+      _access = api.authToken == null ? SocialAccess.signedOut : SocialAccess.checking;
+      _error = null;
+    });
+    if (_access == SocialAccess.signedOut) return;
+
     try {
-      final profile = await widget.apiService.getMyProfile();
-      final rows = await widget.apiService.requestJson('/chat/conversations');
-      if (mounted) { setState(() { _conversations = rows as List; _userId = (profile['id'] ?? profile['userId'] ?? profile['user']?['id'] ?? '').toString(); _error = null; _loading = false; }); }
-    } catch (e) { if (mounted) { setState(() { _error = e.toString(); _loading = false; }); } }
+      final rows = await api.requestJson('/chat/conversations',
+          boundAccountId: api.chatAccountId);
+      if (!_current || revision != _loadRevision) return;
+      final profile = await api.getMyProfile();
+      if (!_current || revision != _loadRevision) return;
+      final user = profile['user'];
+      final id = profile['id'] ?? profile['userId'] ?? (user is Map ? user['id'] : null);
+      if (id is! String || id.isEmpty) throw const FormatException('Missing account ID');
+      setState(() {
+        _conversations = (rows as List).cast<Map<String, dynamic>>();
+        _userId = id;
+        _access = SocialAccess.admitted;
+      });
+    } catch (error) {
+      var access = socialAccessFailure(error);
+      if (!_current || revision != _loadRevision) return;
+      if (access == SocialAccess.unknown) access = await readSocialMembership(api);
+      if (!_current || revision != _loadRevision) return;
+      setState(() {
+        _conversations = [];
+        _userId = '';
+        _access = access;
+      });
+    }
   }
-  Future<void> _open(Map c) async {
+
+  Future<void> _run(Future<void> Function() operation) async {
+    if (!_current || _busy || _access != SocialAccess.admitted) return;
     setState(() { _busy = true; _error = null; });
     try {
-      if (c['isParticipant'] != true) { await widget.apiService.requestJson('/chat/conversations/${c['id']}/join', method: 'POST'); }
-      if (!mounted) { return; }
-      await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatConversationScreen(api: widget.apiService, conversation: {...c, 'isParticipant': true}, userId: _userId)));
-      if (mounted) { await _load(); }
-    } catch (e) { if (mounted) { setState(() => _error = e.toString()); } }
-    finally { if (mounted) { setState(() => _busy = false); } }
+      await operation();
+    } catch (error) {
+      if (!_current) return;
+      final access = socialAccessFailure(error);
+      if (access == SocialAccess.unknown || access == SocialAccess.signedOut) {
+        await _load();
+      } else {
+        setState(() => _error = error is ApiRequestException ? error.message : '');
+      }
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
   }
-  Future<void> _search() async {
-    setState(() { _busy = true; _error = null; });
-    try { final people = await widget.apiService.searchPersons(query: _query.text); if (mounted) { setState(() => _people = people); } }
-    catch (e) { if (mounted) { setState(() => _error = e.toString()); } }
-    finally { if (mounted) { setState(() => _busy = false); } }
+
+  Future<void> _open(Map conversation) async {
+    final api = widget.apiService;
+    if (!_current) return;
+    if (conversation['isParticipant'] != true) {
+      await api.requestJson('/chat/conversations/${conversation['id']}/join',
+          method: 'POST', boundAccountId: api.chatAccountId);
+    }
+    if (!mounted || !_current) return;
+    await Navigator.push(context, MaterialPageRoute<void>(
+      builder: (_) => ChatConversationScreen(
+        api: api,
+        conversation: {...conversation, 'isParticipant': true},
+        userId: _userId,
+      ),
+    ));
+    if (_current) await _load();
   }
-  Future<void> _direct(String personId) async {
-    try { final c = await widget.apiService.requestJson('/chat/conversations', method: 'POST', data: {'type':'DIRECT', 'personId':personId}); if (mounted) { await _open(c as Map); } }
-    catch (e) { if (mounted) { setState(() => _error = e.toString()); } }
+
+  Future<void> _newMessage() => _run(() async {
+    final person = await showDialog<PersonSummary>(
+      context: context,
+      builder: (_) => _MessageRecipientDialog(api: widget.apiService),
+    );
+    if (person == null || !_current) return;
+    await _create({'type': 'DIRECT', 'personId': person.id});
+  });
+
+  Future<void> _create(Map<String, dynamic> details) async {
+    final api = widget.apiService;
+    final conversation = await api.requestJson('/chat/conversations',
+        method: 'POST', data: details, boundAccountId: api.chatAccountId);
+    if (_current) await _open(conversation as Map);
   }
-  Future<void> _privateGroup() async {
-    try {
-      final selected=await showDialog<Map<String,dynamic>>(context:context,builder:(_)=>PrivateChatGroupDialog(api:widget.apiService));
-      if(selected!=null){final group=await widget.apiService.requestJson('/chat/conversations',method:'POST',data:selected);if(mounted){await _open(group as Map);}}
-    }catch(e){if(mounted){setState(()=>_error=e.toString());}}
-  }
-  Future<void> _group() async {
-    try {
-      final branches = await widget.apiService.requestJson('/genealogy/branches') as List;
-      if (!mounted) { return; }
-      final selected = await showDialog<Map<String,dynamic>>(context: context, builder: (_) => _ChatGroupDialog(branches: branches));
-      if (selected != null) { final c=await widget.apiService.requestJson('/chat/conversations',method:'POST',data:selected); if(mounted){await _open(c as Map);} }
-    } catch(e){if(mounted){setState(()=>_error=e.toString());}}
-  }
+
+  Future<void> _privateGroup() => _run(() async {
+    final selected = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => PrivateChatGroupDialog(api: widget.apiService),
+    );
+    if (selected != null && _current) await _create(selected);
+  });
+
+  Future<void> _group() => _run(() async {
+    final branches = await widget.apiService.requestJson('/genealogy/branches') as List;
+    if (!mounted || !_current) return;
+    final selected = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _ChatGroupDialog(branches: branches),
+    );
+    if (selected != null && _current) await _create(selected);
+  });
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('सन्देश (Messages)'), actions:[IconButton(tooltip:chatGroupLabels['create'],onPressed:_busy?null:_privateGroup,icon:const Icon(Icons.add_circle_outline)),IconButton(tooltip:'Create branch group',onPressed:_busy?null:_group,icon:const Icon(Icons.group_add)),IconButton(tooltip:'Refresh',onPressed:_load,icon:const Icon(Icons.refresh))]),
-    body:_loading?const Center(child:CircularProgressIndicator()):RefreshIndicator(onRefresh:_load,child:ListView(padding:const EdgeInsets.all(16),children:[
-      if(_error!=null)Text(_error!,style:const TextStyle(color:Colors.red)),
-      TextField(controller:_query,decoration:const InputDecoration(labelText:'व्यक्ति खोज्नुहोस् (Find person)'),onSubmitted:(_)=>_search()),
-      FilledButton(onPressed:_busy?null:_search,child:const Text('Search people')),
-      ..._people.map((p)=>ListTile(title:Text(p.primaryNameNepali.isNotEmpty ? p.primaryNameNepali : p.primaryNameEnglish ?? 'Member'),trailing:const Icon(Icons.chat),onTap:_busy?null:()=>_direct(p.id))),
-      const Divider(),
-      if(_conversations.isEmpty)const Text('कुनै कुराकानी छैन (No conversations yet)'),
-      ..._conversations.map((c)=>ListTile(title:Text(c['title'] as String),subtitle:Text('${c['unreadCount']} unread${c['isParticipant']==true?'':' · Join'}'),trailing:const Icon(Icons.chevron_right),onTap:_busy?null:()=>_open(c as Map))),
-    ])),
+  Widget build(BuildContext context) {
+    final admitted = _access == SocialAccess.admitted;
+    final query = _query.text.trim().toLowerCase();
+    final matching = _conversations.where((row) =>
+        (row['title'] as String).toLowerCase().contains(query));
+    final locale = MaterialLocalizations.of(context);
+    final purpose = context.launchText(
+      ne: 'प्रमाणित सदस्यसँग निजी सन्देश पठाउनुहोस् र पारिवारिक समूहमा कुराकानी गर्नुहोस्।',
+      en: 'Send private messages to eligible members and join family conversations.',
+    );
+    final compose = context.launchText(ne: 'नयाँ सन्देश', en: 'New message');
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(context.launchText(ne: 'सन्देशहरू', en: 'Messages')),
+        actions: [
+          if (admitted) PopupMenuButton<String>(
+            enabled: !_busy,
+            tooltip: context.launchText(ne: 'समूह बनाउनुहोस्', en: 'Create a group'),
+            onSelected: (value) {
+              if (value == 'private') {
+                _privateGroup();
+              } else {
+                _group();
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(value: 'private', child: Text(context.launchText(
+                ne: 'निजी समूह बनाउनुहोस्', en: 'Create private group',
+              ))),
+              PopupMenuItem(value: 'branch', child: Text(context.launchText(
+                ne: 'शाखाको समूह बनाउनुहोस्', en: 'Create branch group',
+              ))),
+            ],
+          ),
+          IconButton(
+            tooltip: locale.refreshIndicatorSemanticLabel,
+            onPressed: _busy || _access == SocialAccess.checking ? null : _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      floatingActionButton: !admitted ? null : FloatingActionButton(
+        tooltip: compose,
+        onPressed: _busy ? null : _newMessage,
+        child: const Icon(Icons.edit_outlined),
+      ),
+      body: _access == SocialAccess.checking
+          ? const Center(child: CircularProgressIndicator())
+          : RefreshIndicator(
+              onRefresh: _busy ? () async {} : _load,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+                children: [
+                  if (_access == SocialAccess.failed)
+                    HeritageEmpty(
+                      icon: Icons.cloud_off_outlined,
+                      message: context.launchText(
+                        ne: 'सन्देश लोड हुन सकेन। फेरि प्रयास गर्नुहोस्।',
+                        en: 'Messages could not load. Please try again.',
+                      ),
+                      action: TextButton(
+                        onPressed: _load,
+                        child: Text(context.launchText(ne: 'फेरि प्रयास गर्नुहोस्', en: 'Retry messages')),
+                      ),
+                    )
+                  else if (!admitted)
+                    SocialMembershipCard(
+                      api: widget.apiService,
+                      access: _access,
+                      purpose: purpose,
+                      onRefresh: _load,
+                      onFindFamily: widget.onFindFamily,
+                      onSignIn: widget.onSignIn,
+                    )
+                  else ...[
+                    if (_error != null) Text(
+                      _error!.isEmpty ? context.launchText(
+                        ne: 'यो काम पूरा हुन सकेन। फेरि प्रयास गर्नुहोस्।',
+                        en: 'This action could not be completed. Please try again.',
+                      ) : _error!,
+                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                    if (_conversations.isNotEmpty) TextField(
+                      controller: _query,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(Icons.search),
+                        hintText: context.launchText(ne: 'कुराकानी खोज्नुहोस्', en: 'Search conversations'),
+                      ),
+                    ),
+                    if (matching.isEmpty) HeritageEmpty(
+                      icon: Icons.chat_bubble_outline,
+                      message: _conversations.isEmpty
+                          ? context.launchText(
+                            ne: 'अहिलेसम्म कुनै कुराकानी छैन। परिवारका सदस्यलाई पहिलो सन्देश पठाउनुहोस्।',
+                            en: 'No conversations yet. Start with a message to an eligible family member.',
+                          )
+                          : context.launchText(ne: 'मिल्दो कुराकानी भेटिएन।', en: 'No matching conversations.'),
+                    ),
+                    for (final conversation in matching)
+                      _conversationTile(conversation, locale),
+                  ],
+                ],
+              ),
+            ),
+    );
+  }
+
+  Widget _conversationTile(Map<String, dynamic> row, MaterialLocalizations locale) {
+    final title = row['title'] as String;
+    final unread = row['unreadCount'] as int? ?? 0;
+    final date = DateTime.tryParse(row['updatedAt']?.toString() ?? '')?.toLocal();
+    final group = row['type'] != 'DIRECT';
+    final description = row['description'] as String?;
+    final join = row['isParticipant'] != true;
+    final today = date != null && DateUtils.isSameDay(date, DateTime.now());
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      child: ListTile(
+        leading: group
+            ? const CircleAvatar(child: Icon(Icons.groups_outlined))
+            : HeritageAvatar(name: title, size: 44),
+        title: Text(title, style: Theme.of(context).textTheme.titleMedium),
+        subtitle: Text(
+          join ? context.launchText(ne: 'शाखाको कुराकानीमा सामेल हुनुहोस्', en: 'Join branch conversation')
+              : description?.isNotEmpty == true ? description!
+              : group ? context.launchText(ne: 'समूह कुराकानी', en: 'Group conversation')
+              : context.launchText(ne: 'निजी कुराकानी', en: 'Private conversation'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (date != null) Text(
+              today ? locale.formatTimeOfDay(TimeOfDay.fromDateTime(date))
+                  : locale.formatShortDate(date),
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
+            if (unread > 0) Semantics(
+              label: context.launchText(ne: 'नपढिएका सन्देश', en: 'Unread messages'),
+              child: Badge(label: Text(locale.formatDecimal(unread))),
+            ) else if (date == null) const Icon(Icons.chevron_right),
+          ],
+        ),
+        onTap: _busy ? null : () => _run(() => _open(row)),
+      ),
+    );
+  }
+}
+
+class _MessageRecipientDialog extends StatefulWidget {
+  const _MessageRecipientDialog({required this.api});
+  final GenealogyApiService api;
+
+  @override
+  State<_MessageRecipientDialog> createState() => _MessageRecipientDialogState();
+}
+
+class _MessageRecipientDialogState extends State<_MessageRecipientDialog> {
+  late final int _session;
+  final _query = TextEditingController();
+  List<PersonSummary>? _results;
+  bool _loading = false, _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Capture the session before the dialog can receive any interaction.
+    _session = widget.api.pushSessionGeneration;
+    widget.api.sessionChanges.addListener(_sessionChanged);
+  }
+
+  void _sessionChanged() {
+    if (mounted && widget.api.pushSessionGeneration != _session) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.api.sessionChanges.removeListener(_sessionChanged);
+    _query.dispose();
+    super.dispose();
+  }
+
+  Future<void> _search() async {
+    final query = _query.text.trim();
+    if (_loading || query.isEmpty || widget.api.pushSessionGeneration != _session) return;
+    setState(() { _loading = true; _failed = false; _results = null; });
+    try {
+      final results = await widget.api.searchPersons(query: query);
+      if (mounted && widget.api.pushSessionGeneration == _session) {
+        setState(() => _results = results);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: Text(context.launchText(ne: 'नयाँ सन्देश', en: 'New message')),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(context.launchText(
+          ne: 'नामबाट खोज्नुहोस्। गोपनीयता र सदस्यता अनुसार मात्र सन्देश पठाउन मिल्छ।',
+          en: 'Search by name. Messaging availability depends on privacy and membership.',
+        )),
+        TextField(
+          controller: _query,
+          enabled: !_loading,
+          onSubmitted: (_) => _search(),
+          decoration: InputDecoration(
+            labelText: context.launchText(ne: 'सदस्यको नाम', en: 'Member name'),
+          ),
+        ),
+        TextButton(onPressed: _loading ? null : _search, child: Text(
+          context.launchText(ne: 'खोज्नुहोस्', en: 'Search people'),
+        )),
+        if (_loading) const LinearProgressIndicator(),
+        if (_failed) Text(context.launchText(
+          ne: 'खोज लोड भएन। फेरि प्रयास गर्नुहोस्।',
+          en: 'Search could not load. Please try again.',
+        )),
+        if (_results?.isEmpty == true) Text(context.launchText(
+          ne: 'मिल्दो नाम भेटिएन।',
+          en: 'No matching names.',
+        )),
+        for (final person in _results ?? const <PersonSummary>[])
+          ListTile(
+            title: Text(context.usesNepali || person.primaryNameEnglish == null
+                ? person.primaryNameNepali : person.primaryNameEnglish!),
+            onTap: () => Navigator.of(context).pop(person),
+          ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+      ),
+    ],
   );
 }
 
@@ -321,7 +663,20 @@ class _ChatGroupDialogState extends State<_ChatGroupDialog> {
   @override
   Widget build(BuildContext context)=>AlertDialog(
     title:const Text('शाखा समूह (Branch group)'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-      DropdownButtonFormField<String>(initialValue:_branch,decoration:const InputDecoration(labelText:'Branch'),items:widget.branches.map((b)=>DropdownMenuItem<String>(value:b['id'] as String,child:Text((b['nameNepali']??b['name_nepali']??b['code']).toString()))).toList(),onChanged:(value)=>setState(()=>_branch=value)),
+      DropdownButtonFormField<String>(
+        initialValue: _branch,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Branch'),
+        items: widget.branches.map((branch) => DropdownMenuItem<String>(
+          value: branch['id'] as String,
+          child: Text(
+            (branch['nameNepali'] ?? branch['name_nepali'] ?? branch['code']).toString(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        )).toList(),
+        onChanged: (value) => setState(() => _branch = value),
+      ),
       TextField(controller:_name,maxLength:150,onChanged:(_)=>setState((){}),decoration:const InputDecoration(labelText:'Group title')),
     ])),actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancel')),FilledButton(onPressed:_branch==null||_name.text.trim().isEmpty?null:()=>Navigator.pop(context,{'type':'FAMILY_BRANCH','branchId':_branch,'title':_name.text.trim()}),child:const Text('Create'))]);
 }

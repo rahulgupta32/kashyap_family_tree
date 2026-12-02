@@ -24,6 +24,15 @@ void main() {
 
     expect(find.text('रामचन्द्र अधिकारी'), findsOneWidget);
     expect(find.text('सत्यताको घोषणा (Statement of Truth)'), findsOneWidget);
+    expect(find.text('Possible match'), findsOneWidget);
+    expect(find.text('Back to search'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('दाबी पेश गर्नुहोस् (Submit Claim)'), 200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
     expect(find.text('दाबी पेश गर्नुहोस् (Submit Claim)'), findsOneWidget);
   });
 
@@ -53,9 +62,9 @@ void main() {
     );
 
     await tester.pumpAndSettle();
-    expect(find.text('व्यक्तिगत विवरण (Personal Details)'), findsOneWidget);
-    expect(find.text('गोपनीयता दायरा (Privacy Scopes)'), findsOneWidget);
-    expect(find.text('सेटिङहरू सुरक्षित गर्नुहोस् (Save Settings)'), findsOneWidget);
+    expect(find.text('Personal details'), findsOneWidget);
+    expect(find.text('Who can see what?'), findsOneWidget);
+    expect(find.text('Save changes'), findsOneWidget);
   });
 
   test('GenealogyApiService handles session auth token state', () {

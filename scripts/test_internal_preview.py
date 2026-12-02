@@ -14,7 +14,7 @@ class PreviewAdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store = Path(directory) / 'internal.jks'
             store.write_bytes(b'not-a-real-keystore')
-            env = {'KASHYAP_PREVIEW_APPROVED': 'true',
+            env = {'KASHYAP_PREVIEW_APPROVED': 'true', 'KASHYAP_PREVIEW_EMAIL_ONLY': 'true',
                    'KASHYAP_STAGING_API_URL': 'https://staging.jyphra.com',
                    'KASHYAP_ANDROID_APPLICATION_ID': 'com.jyphra.kashyap.preview',
                    'KASHYAP_ANDROID_STORE_FILE': str(store),
@@ -25,6 +25,7 @@ class PreviewAdmissionTests(unittest.TestCase):
             self.assertEqual(preview.validate(env), ('https://staging.jyphra.com', env['KASHYAP_ANDROID_APPLICATION_ID']))
             for key, values in {
                 'KASHYAP_PREVIEW_APPROVED': ['', 'false'],
+                'KASHYAP_PREVIEW_EMAIL_ONLY': ['', 'false'],
                 'KASHYAP_STAGING_API_URL': ['', 'http://staging.jyphra.com', 'https://localhost',
                     'https://10.0.2.2', 'https://staging.invalid', 'https://example.com',
                     'https://user:password@staging.jyphra.com', 'https://staging.jyphra.com?token=secret',
@@ -44,6 +45,26 @@ class PreviewAdmissionTests(unittest.TestCase):
             debug.write_bytes(b'synthetic')
             with self.assertRaises(ValueError):
                 preview.validate({**env, 'KASHYAP_ANDROID_STORE_FILE': str(debug)})
+
+
+class PushBuildTests(unittest.TestCase):
+    def test_configures_only_complete_matching_android_firebase_options(self):
+        env = {
+            'KASHYAP_PREVIEW_FIREBASE_API_KEY': 'synthetic-key',
+            'KASHYAP_PREVIEW_FIREBASE_ANDROID_APP_ID': '1:1234:android:ab01',
+            'KASHYAP_PREVIEW_FIREBASE_MESSAGING_SENDER_ID': '1234',
+            'KASHYAP_PREVIEW_FIREBASE_PROJECT_ID': 'fixture-project',
+        }
+        self.assertEqual(preview.android_firebase_defines(env), {
+            'FIREBASE_API_KEY': 'synthetic-key', 'FIREBASE_APP_ID': '1:1234:android:ab01',
+            'FIREBASE_MESSAGING_SENDER_ID': '1234', 'FIREBASE_PROJECT_ID': 'fixture-project',
+        })
+        self.assertEqual(preview.android_firebase_defines({}), {})
+        with self.assertRaises(ValueError):
+            preview.android_firebase_defines({'KASHYAP_PREVIEW_PUSH_REQUIRED': 'true'})
+        for app_id in ['', '1:5678:android:abcd', '1:1234:ios:abcd']:
+            with self.subTest(app_id=app_id), self.assertRaises(ValueError):
+                preview.android_firebase_defines({**env, 'KASHYAP_PREVIEW_FIREBASE_ANDROID_APP_ID': app_id})
 
 
 class ReadinessTests(unittest.TestCase):

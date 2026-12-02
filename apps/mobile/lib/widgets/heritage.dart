@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../localization/launch_copy.dart';
 import '../theme/app_theme.dart';
 
 class HeritageHeading extends StatelessWidget {
@@ -111,17 +112,25 @@ class HeritageNavigation extends StatelessWidget {
       child: NavigationBar(
           selectedIndex: selected,
           onDestinationSelected: onSelect,
-          destinations: const [
+          labelBehavior: MediaQuery.textScalerOf(context).scale(11) > 17
+              ? NavigationDestinationLabelBehavior.onlyShowSelected
+              : NavigationDestinationLabelBehavior.alwaysShow,
+          destinations: [
             NavigationDestination(
-                icon: Icon(Icons.home_outlined),
-                selectedIcon: Icon(Icons.home),
-                label: 'Home'),
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: const Icon(Icons.home),
+                label: context.launchText(ne: 'गृह', en: 'Home')),
             NavigationDestination(
-                icon: Icon(Icons.account_tree_outlined), label: 'Tree'),
-            NavigationDestination(icon: Icon(Icons.video_library_outlined), label: 'Reels'),
+                icon: const Icon(Icons.account_tree_outlined),
+                label: context.launchText(ne: 'वंशवृक्ष', en: 'Tree')),
             NavigationDestination(
-                icon: Icon(Icons.groups_outlined), label: 'Community'),
+                icon: const Icon(Icons.video_library_outlined),
+                label: context.launchText(ne: 'रिल्स', en: 'Reels')),
             NavigationDestination(
-                icon: Icon(Icons.person_outline), label: 'Profile'),
+                icon: const Icon(Icons.groups_outlined),
+                label: context.launchText(ne: 'समुदाय', en: 'Community')),
+            NavigationDestination(
+                icon: const Icon(Icons.person_outline),
+                label: context.launchText(ne: 'प्रोफाइल', en: 'Profile')),
           ]));
 }

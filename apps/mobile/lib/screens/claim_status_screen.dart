@@ -1,7 +1,35 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../localization/claim_labels.dart';
+import '../localization/launch_copy.dart';
+import '../widgets/heritage.dart';
 import '../services/genealogy_api_service.dart';
+
+IconData claimStatusIcon(String status) => switch (status) {
+      'APPROVED' => Icons.verified_outlined,
+      'CORRECTION_REQUESTED' => Icons.edit_note,
+      'DRAFT' => Icons.description_outlined,
+      'REJECTED' || 'WITHDRAWN' || 'SUPERSEDED' => Icons.info_outline,
+      'DISPUTED' => Icons.flag_outlined,
+      _ => Icons.schedule,
+    };
+
+String? _claimantNextStep(BuildContext context, String status) =>
+    switch (status) {
+      'PENDING_TIER1' || 'RESUBMITTED' => context.launchText(
+          ne: 'समीक्षकले तपाईंले पेश गरेको जानकारी जाँच्दै छन्। अहिले तपाईंले केही गर्नुपर्दैन।',
+          en: 'A reviewer will check the information you sent. You can check back here for an update.'),
+      'PENDING_TIER2' || 'ESCALATED' => context.launchText(
+          ne: 'अर्का स्वतन्त्र समीक्षकले अन्तिम निर्णय गर्नेछन्। समीक्षा बाँकी छ।',
+          en: 'An independent reviewer will make the final decision. Your family link is still pending.'),
+      'APPROVED' => context.launchText(
+          ne: 'तपाईंको खाता परिवारको अभिलेखसँग जोडिएको छ। आफ्नो परिवारको वंशावली हेर्न फर्कनुहोस्।',
+          en: 'Your family link is verified. Go back to explore your family tree.'),
+      'WITHDRAWN' => context.launchText(
+          ne: 'यो अनुरोध बन्द भएको छ। परिवारको अभिलेख यथावत् छ।',
+          en: 'This request is closed. Your family record remains in the tree.'),
+      _ => null,
+    };
 
 /// Every decision and correction form comes from a fresh authorized read.
 class ClaimStatusScreen extends StatefulWidget {
@@ -334,7 +362,13 @@ class _ClaimStatusScreenState extends State<ClaimStatusScreen> {
                 if (_status != null) ...[
                   Semantics(
                       liveRegion: true,
-                      child: Text(claimStatusLabels[_status]!)),
+                      child: HeritageHeading(
+                        claimStatusLabels[_status]!,
+                        icon: claimStatusIcon(_status!),
+                        subtitle: _claimant
+                            ? _claimantNextStep(context, _status!)
+                            : null,
+                      )),
                   if (_status == 'REJECTED' && _claimant) ...[
                     if (_feedback != null) Text(_feedback!),
                     Text(claimLabels['rejectedNext']!),
@@ -385,15 +419,17 @@ class _ClaimStatusScreenState extends State<ClaimStatusScreen> {
                           items: const [
                             DropdownMenuItem(
                                 value: 'family_photo',
-                                child: Text('पारिवारिक फोटो (Family photo)', overflow: TextOverflow.ellipsis)),
+                                child: Text('पारिवारिक फोटो (Family photo)',
+                                    overflow: TextOverflow.ellipsis)),
                             DropdownMenuItem(
                                 value: 'event_invitation',
                                 child: Text(
-                                    'कार्यक्रम निमन्त्रणा (Event invitation)', overflow: TextOverflow.ellipsis)),
+                                    'कार्यक्रम निमन्त्रणा (Event invitation)',
+                                    overflow: TextOverflow.ellipsis)),
                             DropdownMenuItem(
                                 value: 'clan_record',
-                                child:
-                                    Text('पारिवारिक अभिलेख (Family record)', overflow: TextOverflow.ellipsis)),
+                                child: Text('पारिवारिक अभिलेख (Family record)',
+                                    overflow: TextOverflow.ellipsis)),
                           ],
                           onChanged: _canCorrect
                               ? (value) {

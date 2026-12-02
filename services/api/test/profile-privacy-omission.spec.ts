@@ -5,9 +5,11 @@ describe('Profile privacy updates preserve omitted scopes', () => {
   const personId = '00000000-0000-4000-8000-000000000072';
   const ordinarySave = { profileVisibility: 'PUBLIC', contactVisibility: 'PRIVATE', addressVisibility: 'PRIVATE' } as const;
   function fixture(linked = true) {
-    const user = { person_id: linked ? personId : null, privacy_settings: {
-      profileVisibility: 'PRIVATE', contactVisibility: 'PRIVATE', addressVisibility: 'PRIVATE', dobVisibility: 'PRIVATE',
-    } };
+    const user: { person_id: string | null; privacy_settings: Record<string, string> } = {
+      person_id: linked ? personId : null, privacy_settings: {
+        profileVisibility: 'PRIVATE', contactVisibility: 'PRIVATE', addressVisibility: 'PRIVATE', dobVisibility: 'PRIVATE',
+      },
+    };
     const person = { profile_visibility: 'PRIVATE', phone_visibility: 'PRIVATE', address_visibility: 'PRIVATE', dob_visibility: 'PRIVATE' };
     const query = jest.fn(async (sql: string, values?: any[]) => {
       if (sql.startsWith('SELECT person_id, privacy_settings')) return { rows: [user] };
@@ -47,6 +49,15 @@ describe('Profile privacy updates preserve omitted scopes', () => {
       expect.stringContaining('FOR UPDATE'), [personId],
     ]);
   });
+  it('does not widen a private account contact scope when another linked scope changes', async () => {
+    const f = fixture();
+    f.person.phone_visibility = 'PUBLIC';
+    await f.service.updatePrivacySettings(userId, { profileVisibility: 'IMMEDIATE_FAMILY' } as any);
+    const accountWrite = f.query.mock.calls.find(([sql]) => sql.includes('UPDATE user_accounts'));
+    expect(JSON.parse(accountWrite?.[1]?.[0]).contactVisibility).toBe('PRIVATE');
+    const personWrite = f.query.mock.calls.find(([sql]) => sql.includes('UPDATE persons'));
+    expect(personWrite?.[1]?.[0]).toBe('PUBLIC');
+  });
   it('preserves omitted DOB for an unlinked account and honors an explicit valid change', async () => {
     const f = fixture(false);
     await f.service.updatePrivacySettings(userId, ordinarySave);
@@ -69,14 +80,34 @@ describe('Profile privacy updates preserve omitted scopes', () => {
     await expect(f.service.updatePrivacySettings(userId, ordinarySave, f.tx)).rejects.toThrow('Fictional audit outage');
     expect(f.db.transaction).not.toHaveBeenCalled();
   });
-  it('returns the authoritative retained DOB scope in profile reads', async () => {
+  it('returns authoritative person scopes in profile reads', async () => {
     const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
-    const personRepo = { findById: jest.fn().mockResolvedValue({ id: personId, dob_visibility: 'PRIVATE' }),
+    const personRepo = { findById: jest.fn().mockResolvedValue({ id: personId, profile_visibility: 'IMMEDIATE_FAMILY',
+        phone_visibility: 'PRIVATE', address_visibility: 'PRIVATE', dob_visibility: 'PRIVATE' }),
       findNamesByPersonId: jest.fn().mockResolvedValue([]) };
-    const userRepo = { findById: jest.fn().mockResolvedValue({ id: userId, person_id: personId, privacy_settings: { dobVisibility: 'PUBLIC' } }) };
+    const userRepo = { findById: jest.fn().mockResolvedValue({ id: userId, person_id: personId, privacy_settings: {
+      profileVisibility: 'PUBLIC', contactVisibility: 'PUBLIC', addressVisibility: 'PUBLIC', dobVisibility: 'PUBLIC',
+    } }) };
     const service = new ProfileService(db as any, personRepo as any, {} as any, userRepo as any, {} as any, {} as any);
     const profile = await service.getMe(userId);
-    expect(Reflect.get(profile.privacy, 'dobVisibility')).toBe('PRIVATE');
+    expect(profile.privacy).toEqual({
+      profileVisibility: 'IMMEDIATE_FAMILY', contactVisibility: 'PRIVATE', addressVisibility: 'PRIVATE', dobVisibility: 'PRIVATE',
+    });
     expect(Reflect.get(profile.privacySettings, 'dobVisibility')).toBe('PRIVATE');
   });
+  it('defaults missing unlinked settings to private on reads and partial writes', async () => {
+    const f = fixture(false);
+    const db = { query: jest.fn().mockResolvedValue({ rows: [] }), transaction: f.db.transaction };
+    const userRepo = { findById: jest.fn().mockResolvedValue({ id: userId }) };
+    const service = new ProfileService(db as any, {} as any, {} as any, userRepo as any, f.audit as any, {} as any);
+    const privateDefaults = {
+      profileVisibility: 'PRIVATE', contactVisibility: 'PRIVATE', addressVisibility: 'PRIVATE', dobVisibility: 'PRIVATE',
+    };
+    expect((await service.getMe(userId)).privacy).toEqual(privateDefaults);
+    f.user.privacy_settings = {};
+    expect(await service.updatePrivacySettings(userId, { contactVisibility: 'IMMEDIATE_FAMILY' } as any)).toEqual({
+      ...privateDefaults, contactVisibility: 'IMMEDIATE_FAMILY',
+    });
+  });
+
 });

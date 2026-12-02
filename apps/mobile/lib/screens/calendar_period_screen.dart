@@ -1,3 +1,6 @@
+import '../localization/bs_calendar_labels.dart';
+import '../localization/launch_copy.dart';
+import '../services/bs_calendar.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../widgets/heritage.dart';
@@ -46,14 +49,64 @@ class _CalendarPeriodScreenState extends State<CalendarPeriodScreen> with Calend
  @override
  void dispose(){_date.dispose();super.dispose();}
  void _clear(){if(!checkCalendarSession())return;_epoch++;setState((){_page=null;_error=null;});}
- Future<void> _load({String? view,String? date,String? before})async{
-  if(!checkCalendarSession())return;
-  final epoch=++_epoch;
-  setState((){_view=view??_view;_date.text=date??_date.text;_busy=true;_page=null;_error=null;});
-  final query=Uri(queryParameters:{'source':_source,'view':_view,'date':_date.text.trim(),if(before!=null)'before':before}).query;
-  try{final result=await widget.api.requestJson('/calendar/period?$query') as Map;if(epoch==_epoch && checkCalendarSession()){setState(()=>_page=result);}}
-  catch(e){if(epoch==_epoch && checkCalendarSession()){setState(()=>_error=e.toString());}}finally{if(epoch==_epoch && checkCalendarSession()){setState(()=>_busy=false);}}
- }
+  Future<void> _load({String? view, String? date, String? before}) async {
+    if (!checkCalendarSession()) return;
+    final epoch = ++_epoch;
+    setState(() {
+      _view = view ?? _view;
+      _date.text = date ?? _date.text;
+      _busy = true;
+      _page = null;
+      _error = null;
+    });
+    final input = _date.text.trim();
+    final bsDate = _source == 'BS' ? BsDay.parse(input) : null;
+    final adDate = _source == 'AD' ? DateTime.tryParse(input) : null;
+    if (_source == 'BS'
+        ? bsDate == null
+        : adDate == null ||
+            adDate.year < 1900 ||
+            adDate.year > 2100 ||
+            adDate.toIso8601String().substring(0, 10) != input) {
+      setState(() {
+        _busy = false;
+        _error = _source == 'BS'
+            ? context.launchText(
+                ne:
+                    'उपलब्ध वि.सं. मिति ${context.bsNumber(BsDay.first.year)}–${context.bsNumber(BsDay.last.year)} भित्र YYYY-MM-DD ढाँचामा लेख्नुहोस्।',
+                en:
+                    'Enter a valid BS date in YYYY-MM-DD format (${BsDay.first.year}–${BsDay.last.year}).')
+            : context.launchText(
+                ne: 'सन् १९००–२१०० भित्रको मान्य मिति YYYY-MM-DD ढाँचामा लेख्नुहोस्।',
+                en: 'Enter a valid Gregorian date in YYYY-MM-DD format (1900–2100).');
+      });
+      return;
+    }
+    final query = Uri(queryParameters: {
+      'source': _source,
+      'view': _view,
+      'date': bsDate?.iso ?? input,
+      if (before != null) 'before': before
+    }).query;
+    try {
+      final result =
+          await widget.api.requestJson('/calendar/period?$query') as Map;
+      if (epoch == _epoch && checkCalendarSession()) {
+        setState(() => _page = result);
+      }
+    } catch (_) {
+      if (epoch == _epoch && checkCalendarSession()) {
+        setState(() => _error = context.launchText(
+            ne: 'पात्रो लोड गर्न सकिएन। फेरि प्रयास गर्नुहोस्।',
+            en: 'Could not load this period. Try again.'));
+      }
+    } finally {
+      if (epoch == _epoch && checkCalendarSession()) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
  @override
  Widget build(BuildContext context){
   final items=(_page?['items'] as List?)??[];
@@ -62,7 +115,7 @@ class _CalendarPeriodScreenState extends State<CalendarPeriodScreen> with Calend
    const HeritageHeading('पारिवारिक पात्रो · Family calendar', subtitle: 'Explore family events and shared traditions.', icon: Icons.calendar_month_outlined),
    const Padding(padding: EdgeInsets.only(bottom:16), child: Text('Nepal time · UTC+05:45. AD and BS dates are shown in their original calendar.', style: TextStyle(color:AppTheme.textMuted,fontSize:12))),
    if(_source=='BS') const Text('BS days are numbered; weekday conversion is unavailable.'),
-   DropdownButtonFormField<String>(isExpanded:true,initialValue:_source,key:ValueKey(_source),decoration:const InputDecoration(labelText:'Date source'),items:['AD','BS'].map((v)=>DropdownMenuItem(value:v,child:Text(v))).toList(),onChanged:_busy?null:(v){if(!checkCalendarSession())return;_clear();setState(()=>_source=v!);}),
+   DropdownButtonFormField<String>(isExpanded:true,initialValue:_source,key:ValueKey(_source),decoration:const InputDecoration(labelText:'Date source'),items:['AD','BS'].map((v)=>DropdownMenuItem(value:v,child:Text(v))).toList(),onChanged:_busy?null:(v){if(!checkCalendarSession())return;_clear();setState((){_source=v!; _date.text=v=='BS' ? BsDay.today()?.iso ?? BsDay.first.iso : _today;});}),
    DropdownButtonFormField<String>(isExpanded:true,initialValue:_view,key:ValueKey(_view),decoration:const InputDecoration(labelText:'Calendar view'),items:const [DropdownMenuItem(value:'DAY',child:Text('दिन (Day)',overflow:TextOverflow.ellipsis)),DropdownMenuItem(value:'MONTH',child:Text('महिना (Month)',overflow:TextOverflow.ellipsis)),DropdownMenuItem(value:'AGENDA',child:Text('कार्यसूची (Agenda for month)',overflow:TextOverflow.ellipsis))],onChanged:_busy?null:(v){if(!checkCalendarSession())return;_clear();setState(()=>_view=v!);}),
    TextField(controller:_date,enabled:!_busy,decoration:const InputDecoration(labelText:'Source date (YYYY-MM-DD)'),onChanged:(_)=>_clear()),
    Wrap(children:[
