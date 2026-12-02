@@ -141,7 +141,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
         find.text('OFFLINE SYNTHETIC PREVIEW · नमूना मात्र'), findsOneWidget);
-    expect(find.textContaining('नमूना सदस्य'), findsWidgets);
+    expect(find.text('Welcome, Synthetic Member'), findsOneWidget);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 740);
     tester.platformDispatcher.textScaleFactorTestValue = 1.3;
@@ -159,15 +159,19 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.tap(calendar);
     await tester.pumpAndSettle();
-    expect(find.text('पारिवारिक पात्रो · Calendar'), findsOneWidget);
+    expect(find.text('Family calendar'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(calendar, findsOneWidget);
 
-    final viewAll = find.text('View all');
-    await tester.ensureVisible(viewAll.first);
-    await tester.tap(viewAll.first);
+    final homeList = find.ancestor(
+        of: find.text('Welcome, Synthetic Member'),
+        matching: find.byType(Scrollable));
+    final viewAll = find.text('View all').hitTestable();
+    await tester.scrollUntilVisible(viewAll, 180, scrollable: homeList);
+    await tester.tap(viewAll);
     await tester.pumpAndSettle();
+    expect(find.text('पारिवारिक पात्रो · Calendar'), findsOneWidget);
     expect(find.text('Synthetic family gathering'), findsOneWidget);
     tester.view.resetPhysicalSize();
     tester.view.resetDevicePixelRatio();

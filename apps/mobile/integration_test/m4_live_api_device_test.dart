@@ -282,7 +282,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'Fictional Android claimant with independently reviewed lineage.');
     await press(tester, find.widgetWithText(CheckboxListTile, claimLabels['truth']!));
     await press(tester, find.text('दाबी पेश गर्नुहोस् (Submit Claim)'));
-    await until(tester, find.text('${claimLabels['submitted']} · PENDING_TIER1'));
+    await until(tester, find.widgetWithText(OutlinedButton, claimLabels['check']!));
     final claims = await api('/claims', token: service.authToken) as List;
     final claim = claims.singleWhere((c) => c['targetPersonId'] == rootId);
     expect(claim['status'], 'PENDING_TIER1');
