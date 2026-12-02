@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/mobile/**'
       - 'scripts/*preview*'
+      - 'scripts/check-offline-apk-navigation.py'
       - '.github/workflows/dev-preview.yml'
   workflow_dispatch:
 permissions:

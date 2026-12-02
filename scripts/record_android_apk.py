@@ -31,9 +31,9 @@ info={'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root
 if '--calendar-verified' in sys.argv:
  log=(root/'test-results/android-calendar-integration.log').read_text()
  assert '[CALENDAR DEVICE] Real UI AD/BS month/create/detail/update/RSVP/cancel/history and unauthorized mutation/history verified' in log and 'All tests passed.' in log
- assert '[CALENDAR SCREENSHOTS] All three native PNG captures verified' in log
+ assert '[CALENDAR SCREENSHOTS] All four native PNG captures verified' in log
  captures={}
- for name in ['nepali-login','nepali-calendar-month','nepali-calendar']:
+ for name in ['nepali-login','nepali-calendar-home','nepali-calendar-month','nepali-calendar']:
   path=root/f'test-results/android-{name}.png'
   data=path.read_bytes()
   assert len(data)>=33 and data[:8]==b'\x89PNG\r\n\x1a\n' and data[12:16]==b'IHDR', f'Invalid native PNG: {path.name}'

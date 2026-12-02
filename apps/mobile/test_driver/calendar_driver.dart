@@ -3,7 +3,12 @@ import 'package:integration_test/integration_test_driver_extended.dart';
 import 'screenshot_bytes.dart';
 
 Future<void> main() async {
-  const expected = {'nepali-login', 'nepali-calendar-month', 'nepali-calendar'};
+  const expected = {
+    'nepali-login',
+    'nepali-calendar-home',
+    'nepali-calendar-month',
+    'nepali-calendar',
+  };
   final captured = <String>{};
   final output = Directory('../../test-results');
   await output.create(recursive: true);
@@ -22,7 +27,7 @@ Future<void> main() async {
             'Missing required native screenshots: ${expected.difference(captured)}');
       }
       // ignore: avoid_print
-      print('[CALENDAR SCREENSHOTS] All three native PNG captures verified');
+      print('[CALENDAR SCREENSHOTS] All four native PNG captures verified');
     },
   );
 }

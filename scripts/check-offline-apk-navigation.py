@@ -109,12 +109,19 @@ tap('Synthetic family group with a long conversation title', contains=True)
 original_scale = adb('shell', 'settings', 'get', 'system', 'font_scale').decode().strip()
 try:
     adb('shell', 'settings', 'put', 'system', 'font_scale', '1.30')
-    tap('group message composer', class_name='android.widget.EditText')
-    deadline = time.monotonic() + 10
-    while b'mInputShown=true' not in adb('shell', 'dumpsys', 'input_method'):
-        if time.monotonic() >= deadline:
-            raise RuntimeError('Keyboard was not shown for group layout check')
-        time.sleep(0.2)
+    # Android can move the composer when the new font scale takes effect.
+    for _ in range(3):
+        tap('group message composer', class_name='android.widget.EditText')
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if b'mInputShown=true' in adb('shell', 'dumpsys', 'input_method'):
+                break
+            time.sleep(0.2)
+        else:
+            continue
+        break
+    else:
+        raise RuntimeError('Keyboard was not shown for group layout check')
     chat_icons()
     capture('group-chat-keyboard-large-text')
 finally:
