@@ -7,6 +7,7 @@ import 'package:kashyap_mobile/main.dart';
 import 'package:kashyap_mobile/localization/calendar_labels.dart';
 import 'package:kashyap_mobile/screens/calendar_event_detail_screen.dart';
 import 'package:kashyap_mobile/screens/calendar_period_screen.dart';
+import 'package:kashyap_mobile/screens/nepali_calendar_screen.dart';
 import 'package:kashyap_mobile/services/calendar_time.dart';
 import 'package:kashyap_mobile/services/genealogy_api_service.dart';
 import 'package:kashyap_mobile/services/session_store.dart';
@@ -68,7 +69,14 @@ void main() {
       await completeFirstProfile(tester, service, 'Fictional Calendar organizer');
       await until(tester, find.byType(HeritageNavigation));
       await press(tester, find.byTooltip('Calendar'));
-      await press(tester, find.textContaining('Manage family events'));
+      final month = find.byType(NepaliCalendarScreen);
+      await until(tester, month);
+      await snapshot('nepali-calendar-home');
+      final manageEvents = find.text('Manage events').hitTestable();
+      await tester.scrollUntilVisible(manageEvents, 180,
+          scrollable:
+              find.descendant(of: month, matching: find.byType(Scrollable)));
+      await press(tester, manageEvents);
       await until(tester, find.byTooltip(calendarLabels['create']!));
       await press(tester, find.byTooltip(calendarLabels['create']!));
       const original = 'Synthetic native calendar integration';
