@@ -23,7 +23,7 @@ void main() {
     await tester.ensureVisible(entry);
     await tester.tap(entry);
     await tester.pumpAndSettle();
-    expect(find.textContaining('नमूना सदस्य'), findsWidgets);
+    expect(find.text('Welcome, Synthetic Member'), findsOneWidget);
     await capture('preview-dashboard');
     const screens = {
       'Family tree': 'preview-tree',
