@@ -72,6 +72,9 @@ jobs:
         run: |
           pnpm run build:packages
           pnpm run typecheck:packages
+      - name: Install media inspection tools
+        if: needs.plan-and-validate.outputs.backend == 'true'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Backend typecheck and unit regressions
         if: needs.plan-and-validate.outputs.backend == 'true'
         run: |
