@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:kashyap_mobile/main.dart';
 import 'package:kashyap_mobile/screens/claim_profile_screen.dart';
-import 'package:kashyap_mobile/screens/person_search_screen.dart';
 import 'package:kashyap_mobile/screens/personal_profile_onboarding.dart';
 import 'package:kashyap_mobile/screens/person_invitation_screen.dart';
 import 'package:kashyap_mobile/services/genealogy_api_service.dart';
