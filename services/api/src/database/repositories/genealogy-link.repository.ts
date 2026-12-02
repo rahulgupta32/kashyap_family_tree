@@ -56,7 +56,7 @@ export class GenealogyLinkRepository {
   }
 
   /** Current verified relationships only; never infer access from a display DTO. */
-  async getVerifiedImmediateFamilyIds(personId: string): Promise<Set<string>> {
+  async getVerifiedImmediateFamilyIds(personId: string, client?: PoolClient): Promise<Set<string>> {
     const result = await this.executeQuery<{ id: string }>(
       `SELECT parent_id AS id FROM parent_links WHERE child_id = $1 AND confidence = 'VERIFIED'
        UNION SELECT child_id AS id FROM parent_links WHERE parent_id = $1 AND confidence = 'VERIFIED'
@@ -65,6 +65,7 @@ export class GenealogyLinkRepository {
        UNION SELECT person_id AS id FROM spouse_links
          WHERE spouse_id = $1 AND confidence = 'VERIFIED' AND (status IS NULL OR status <> 'CANCELLED')`,
       [personId],
+      client,
     );
     return new Set(result.rows.map((row) => row.id));
   }

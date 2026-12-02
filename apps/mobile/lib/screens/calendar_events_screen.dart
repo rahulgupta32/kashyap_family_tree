@@ -1,20 +1,54 @@
+import '../localization/bs_calendar_labels.dart';
+import '../localization/launch_copy.dart';
+import '../services/bs_calendar.dart';
+import '../services/calendar_time.dart';
+import 'calendar_audience_picker.dart';
+import 'calendar_session_guard.dart';
 import 'package:flutter/material.dart';
+import '../theme/app_theme.dart';
+import 'calendar_period_screen.dart';
+import 'calendar_event_detail_screen.dart';
+import 'calendar_recurrence_screen.dart';
 import '../services/genealogy_api_service.dart';
+import '../localization/calendar_labels.dart';
 
 class CalendarEventsScreen extends StatefulWidget {
   final GenealogyApiService apiService;
 
-  const CalendarEventsScreen({super.key, required this.apiService});
+  final DateTime? preferredAdDate;
+  const CalendarEventsScreen({super.key, required this.apiService, this.preferredAdDate});
 
   @override
   State<CalendarEventsScreen> createState() => _CalendarEventsScreenState();
 }
 
-class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
+class _CalendarEventsScreenState extends State<CalendarEventsScreen> with CalendarSessionGuard<CalendarEventsScreen> {
+  @override
+  GenealogyApiService get calendarApi => widget.apiService;
+  int _epoch = 0;
+  bool _resolvingCreate = false;
+  DialogRoute<dynamic>? _activeDialog;
+  VoidCallback? _clearDialogDraft;
+
+  @override
+  void clearCalendarSession() {
+    _epoch++;
+    _resolvingCreate = false;
+    _events = [];
+    _savingRsvps.clear();
+    _blockedEdits.clear();
+    _error = calendarSessionChanged;
+    _loading = false;
+    _clearDialogDraft?.call();
+    final dialog = _activeDialog;
+    if (dialog != null && dialog.isActive) dialog.navigator?.removeRoute(dialog);
+    _activeDialog = null;
+  }
   bool _loading = true;
   List<dynamic> _events = [];
   String? _error;
   final Set<String> _savingRsvps = {};
+  final Set<String> _blockedEdits = {};
 
   @override
   void initState() {
@@ -23,6 +57,8 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
   }
 
   Future<void> _loadEvents() async {
+    if (!checkCalendarSession()) return;
+    final epoch = ++_epoch;
     setState(() {
       _loading = true;
       _error = null;
@@ -30,32 +66,520 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
 
     try {
       final events = await widget.apiService.getCalendarEvents();
-      if (mounted) { setState(() {
+      if (epoch == _epoch && checkCalendarSession()) { setState(() {
         _events = events;
+        _blockedEdits.clear();
       }); }
-    } catch (e) {
-      if (mounted) { setState(() {
-        _error = e.toString().replaceAll('Exception: ', '');
+    } catch (_) {
+      if (epoch == _epoch && checkCalendarSession()) { setState(() {
+        _error = context.launchText(
+          ne: 'कार्यक्रम लोड गर्न सकिएन।',
+          en: 'Could not load family events.',
+        );
       }); }
     } finally {
-      if (mounted) { setState(() {
+      if (epoch == _epoch && checkCalendarSession()) { setState(() {
         _loading = false;
       }); }
     }
   }
 
   Future<void> _rsvp(String eventId, String response) async {
+    if (!checkCalendarSession() || _savingRsvps.contains(eventId)) return;
     setState(() => _savingRsvps.add(eventId));
     try {
       await widget.apiService.rsvpEvent(eventId, response);
-      final events = await widget.apiService.getCalendarEvents();
-      if (mounted) { setState(() => _events = events); }
+      if (!checkCalendarSession()) return;
+      await _loadEvents();
     } catch (error) {
-      if (mounted) {
+      if (mounted && checkCalendarSession()) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
       }
     } finally {
-      if (mounted) { setState(() => _savingRsvps.remove(eventId)); }
+      if (checkCalendarSession()) { setState(() => _savingRsvps.remove(eventId)); }
+    }
+  }
+
+  String? _textError(String title, String description, String location) {
+    if (title.trim().isEmpty || title.trim().length > 255) return calendarLabels['titleLimit'];
+    if (description.trim().length > 10000) return calendarLabels['descriptionLimit'];
+    if (location.trim().length > 255) return calendarLabels['locationLimit'];
+    return null;
+  }
+
+  Future<bool> _resolvePendingCreate() async {
+    if (!checkCalendarSession() || _resolvingCreate || !widget.apiService.hasPendingCalendarCreate) return false;
+    setState(() => _resolvingCreate = true);
+    try {
+      final outcome = await widget.apiService.resolveCalendarCreate();
+      if (!checkCalendarSession()) return false;
+      if (mounted) { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(calendarLabels[outcome == 'CREATED' ? 'createRecovered' : 'createClosed']!))); }
+      await _loadEvents();
+      return checkCalendarSession();
+    } catch (_) {
+      if (mounted && checkCalendarSession()) { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(calendarLabels['createFailed']!))); }
+      return false;
+    } finally { if (checkCalendarSession()) { setState(() => _resolvingCreate = false); } }
+  }
+
+  Future<void> _create() async {
+    if (!checkCalendarSession() || _activeDialog != null) return;
+    if (widget.apiService.hasPendingCalendarCreate) {
+      try {
+        await widget.apiService.createCalendarEvent();
+        if (checkCalendarSession()) {
+          await _loadEvents();
+        }
+      } catch (_) {
+        if (mounted && checkCalendarSession()) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(calendarLabels['createFailed']!)));
+        }
+      }
+      return;
+    }
+    final title = TextEditingController();
+    final description = TextEditingController();
+    final location = TextEditingController();
+    var eventType = 'GENERAL_EVENT';
+    var privateEvent = false;
+    DateTime? selected;
+    var reminder = false;
+    var busy = false;
+    var submitted = false;
+    String? error;
+    Map<String, dynamic>? audience;
+    _clearDialogDraft = () {
+      title.clear();
+      description.clear();
+      location.clear();
+      selected = null;
+      audience = null;
+      privateEvent = false;
+    };
+    try {
+      final route = DialogRoute<void>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+            builder: (context, update) => Scaffold(
+                  key: const ValueKey('calendar-create-form'),
+                  appBar: AppBar(
+                    automaticallyImplyLeading: false,
+                    title: Text(calendarLabels['create']!),
+                  ),
+                  body: SafeArea(
+                    bottom: false,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextField(
+                              key: const ValueKey('calendar-title'),
+                              controller: title,
+                              enabled: !busy && !submitted,
+                              decoration: InputDecoration(
+                                  labelText: calendarLabels['title'])),
+                          DropdownButtonFormField<String>(
+                              isExpanded: true,
+                              key: const ValueKey('calendar-event-type'),
+                              initialValue: eventType,
+                              decoration: InputDecoration(
+                                  labelText: calendarLabels['eventType']),
+                              items: [
+                                DropdownMenuItem(
+                                    value: 'GENERAL_EVENT',
+                                    child: Text(calendarLabels['generalEvent']!,
+                                        overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem(
+                                    value: 'COMMUNITY_MEETING',
+                                    child: Text(
+                                        calendarLabels['communityMeeting']!,
+                                        overflow: TextOverflow.ellipsis))
+                              ],
+                              onChanged: busy || submitted
+                                  ? null
+                                  : (value) {
+                                      if (dialogContext.mounted &&
+                                          checkCalendarSession() &&
+                                          !busy &&
+                                          !submitted) {
+                                        update(() => eventType = value!);
+                                      }
+                                    }),
+                          TextButton(
+                              onPressed: busy || submitted
+                                  ? null
+                                  : () async {
+                                      if (!dialogContext.mounted ||
+                                          !checkCalendarSession() ||
+                                          busy ||
+                                          _activeDialog?.isCurrent != true) {
+                                        return;
+                                      }
+                                      final today =
+                                          nepalWallClock(DateTime.now());
+                                      final earliest = DateTime.utc(
+                                          today.year, today.month, today.day);
+                                      final preferred = widget.preferredAdDate;
+                                      final date = await showDatePicker(
+                                          context: context,
+                                          initialDate: preferred != null &&
+                                                  !preferred
+                                                      .isBefore(earliest) &&
+                                                  !preferred.isAfter(
+                                                      DateTime.utc(2100))
+                                              ? preferred
+                                              : earliest
+                                                  .add(const Duration(days: 1)),
+                                          firstDate: DateTime.utc(today.year,
+                                              today.month, today.day),
+                                          lastDate: DateTime.utc(2100));
+                                      if (date == null ||
+                                          !context.mounted ||
+                                          !checkCalendarSession()) {
+                                        return;
+                                      }
+                                      final time = await showTimePicker(
+                                          context: context,
+                                          initialTime: const TimeOfDay(
+                                              hour: 10, minute: 0));
+                                      if (time != null &&
+                                          context.mounted &&
+                                          checkCalendarSession()) {
+                                        update(() => selected = DateTime.utc(
+                                            date.year,
+                                            date.month,
+                                            date.day,
+                                            time.hour,
+                                            time.minute));
+                                      }
+                                    },
+                              child: Text(selected == null
+                                  ? calendarLabels['time']!
+                                  : formatNepalWallTime(selected!))),
+                          CheckboxListTile(
+                              key: const ValueKey('calendar-private-event'),
+                              title: const Text(
+                                  'निजी कार्यक्रम · तपाईं मात्र (Private event · only you)'),
+                              value: privateEvent,
+                              onChanged: busy || submitted
+                                  ? null
+                                  : (value) {
+                                      if (dialogContext.mounted &&
+                                          checkCalendarSession() &&
+                                          !busy &&
+                                          !submitted) {
+                                        update(() {
+                                          privateEvent = value ?? false;
+                                          audience = null;
+                                        });
+                                      }
+                                    }),
+                          TextButton(
+                              onPressed: busy || submitted || privateEvent
+                                  ? null
+                                  : () async {
+                                      if (!dialogContext.mounted ||
+                                          !checkCalendarSession() ||
+                                          busy ||
+                                          _activeDialog?.isCurrent != true) {
+                                        return;
+                                      }
+                                      final picked = await Navigator.of(
+                                              dialogContext)
+                                          .push<Map<String, dynamic>>(
+                                              MaterialPageRoute(
+                                                  builder: (_) =>
+                                                      CalendarAudiencePicker(
+                                                          api: widget
+                                                              .apiService)));
+                                      if (dialogContext.mounted &&
+                                          checkCalendarSession() &&
+                                          picked != null) {
+                                        update(() => audience = picked);
+                                      }
+                                    },
+                              child: const Text(
+                                  'आमन्त्रित समूह छान्नुहोस् (Choose invitation audience)')),
+                          if (audience != null) ...[
+                            Text(
+                                'आमन्त्रित खाताहरू (Recipient accounts): ${audience!['recipientCount']}'),
+                            const Text(
+                                'छानिएको समूहका खाताहरू मात्र कार्यक्रम हेर्न सक्छन्। (Only invited accounts can view this event.)'),
+                            TextButton(
+                                onPressed: busy || submitted
+                                    ? null
+                                    : () {
+                                        if (dialogContext.mounted &&
+                                            checkCalendarSession() &&
+                                            !busy &&
+                                            !submitted) {
+                                          update(() => audience = null);
+                                        }
+                                      },
+                                child: const Text(
+                                    'समूह हटाउनुहोस् (Clear audience)')),
+                          ],
+                          if (!privateEvent && audience == null)
+                            Text(context.launchText(
+                              ne: 'समुदायमा कार्यक्रम हेर्न अनुमति पाएका सदस्यहरूले यो देख्न सक्छन्।',
+                              en: 'Community members with calendar access can see this event.',
+                            )),
+                          Text(calendarLabels['detailsAudience']!),
+                          TextField(
+                              key: const ValueKey('calendar-description'),
+                              controller: description,
+                              enabled: !busy && !submitted,
+                              minLines: 2,
+                              maxLines: 4,
+                              decoration: InputDecoration(
+                                  labelText: calendarLabels['description'])),
+                          TextField(
+                              key: const ValueKey('calendar-location'),
+                              controller: location,
+                              enabled: !busy && !submitted,
+                              decoration: InputDecoration(
+                                  labelText: calendarLabels['location'])),
+                          CheckboxListTile(
+                              title: Text(calendarLabels['reminder']!),
+                              value: reminder,
+                              onChanged: busy || submitted
+                                  ? null
+                                  : (value) {
+                                      if (dialogContext.mounted &&
+                                          checkCalendarSession() &&
+                                          !busy &&
+                                          !submitted) {
+                                        update(() => reminder = value ?? false);
+                                      }
+                                    }),
+                          const Text('नेपाल समय (Nepal UTC+05:45)'),
+                          Text(calendarLabels['dateNote']!),
+                          if (error != null)
+                            Text(error!,
+                                style: const TextStyle(color: Colors.red)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  bottomNavigationBar: SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      child: OverflowBar(
+                        alignment: MainAxisAlignment.end,
+                        overflowAlignment: OverflowBarAlignment.end,
+                        children: [
+                          if (submitted)
+                            TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () async {
+                                        if (!dialogContext.mounted ||
+                                            !checkCalendarSession() ||
+                                            busy ||
+                                            _activeDialog?.isCurrent != true) {
+                                          return;
+                                        }
+                                        update(() => busy = true);
+                                        final resolved =
+                                            await _resolvePendingCreate();
+                                        if (dialogContext.mounted &&
+                                            checkCalendarSession()) {
+                                          if (resolved) {
+                                            Navigator.pop(dialogContext);
+                                          } else {
+                                            update(() => busy = false);
+                                          }
+                                        }
+                                      },
+                                child: Text(calendarLabels['resolveCreate']!)),
+                          TextButton(
+                              onPressed: busy
+                                  ? null
+                                  : () {
+                                      if (dialogContext.mounted &&
+                                          checkCalendarSession() &&
+                                          !busy &&
+                                          _activeDialog?.isCurrent == true) {
+                                        Navigator.pop(dialogContext);
+                                      }
+                                    },
+                              child: Text(calendarLabels['close']!)),
+                          TextButton(
+                              onPressed: busy
+                                  ? null
+                                  : () async {
+                                      if (!dialogContext.mounted ||
+                                          !checkCalendarSession() ||
+                                          busy ||
+                                          _activeDialog?.isCurrent != true) {
+                                        return;
+                                      }
+                                      final textError = _textError(title.text,
+                                          description.text, location.text);
+                                      if (textError != null) {
+                                        update(() => error = textError);
+                                        return;
+                                      }
+                                      if (selected == null) {
+                                        update(() =>
+                                            error = calendarLabels['required']);
+                                        return;
+                                      }
+                                      if (!submitted && audience != null) {
+                                        final expiry = DateTime.tryParse(
+                                            audience!['expiresAt'] as String);
+                                        if (expiry == null ||
+                                            !expiry.isAfter(DateTime.now())) {
+                                          update(() => error = calendarLabels[
+                                              'audienceExpired']);
+                                          return;
+                                        }
+                                      }
+                                      update(() {
+                                        busy = true;
+                                        submitted = true;
+                                        error = null;
+                                      });
+                                      try {
+                                        await widget.apiService
+                                            .createCalendarEvent({
+                                          'title': title.text.trim(),
+                                          'description':
+                                              description.text.trim(),
+                                          'location': location.text.trim(),
+                                          'eventType': eventType,
+                                          'audienceScope': privateEvent
+                                              ? 'PRIVATE'
+                                              : audience == null
+                                                  ? 'COMMUNITY'
+                                                  : 'INVITED_ONLY',
+                                          if (audience != null)
+                                            'audienceSelection':
+                                                audience!['audienceSelection'],
+                                          if (audience != null)
+                                            'audiencePreviewId':
+                                                audience!['audiencePreviewId'],
+                                          'startsAt':
+                                              nepalWallTimeToUtc(selected!)
+                                                  .toIso8601String(),
+                                          'reminderOffsets':
+                                              reminder ? [60] : <int>[],
+                                        });
+                                        if (!checkCalendarSession()) return;
+                                        if (dialogContext.mounted) {
+                                          Navigator.pop(dialogContext);
+                                        }
+                                        await _loadEvents();
+                                      } catch (_) {
+                                        if (dialogContext.mounted &&
+                                            checkCalendarSession()) {
+                                          update(() {
+                                            busy = false;
+                                            error =
+                                                calendarLabels['createFailed'];
+                                          });
+                                        }
+                                      }
+                                    },
+                              child: Text(calendarLabels['save']!)),
+                        ],
+                      ),
+                    ),
+                  ),
+                )),
+      );
+      _activeDialog = route;
+      await Navigator.of(context).push(route);
+      await route.completed;
+    } finally {
+      _activeDialog = null;
+      _clearDialogDraft = null;
+      title.dispose();
+      description.dispose();
+      location.dispose();
+      if (checkCalendarSession()) {
+        setState(() {});
+      }
+    }
+  }
+
+  Future<void> _manage(Map event, {bool cancel = false}) async {
+    if (!checkCalendarSession() || _activeDialog != null || _blockedEdits.contains(event['id'])) return;
+    final title = TextEditingController(text: cancel ? '' : event['title'] as String? ?? '');
+    final ordinary = !cancel && ['GENERAL_EVENT', 'COMMUNITY_MEETING'].contains(event['eventType']);
+    final description = TextEditingController(text: ordinary ? event['description'] as String? ?? '' : '');
+    final location = TextEditingController(text: ordinary ? event['location'] as String? ?? '' : '');
+    final canReschedule = ordinary && event['startsAt'] != null && event['recurrenceRuleId'] == null;
+    final start = TextEditingController(text: canReschedule ? nepalWallClock(DateTime.parse(event['startsAt'] as String)).toIso8601String().substring(0,16) : '');
+    var timeChanged = false;
+    var busy = false, needsReload = false;
+    String? error;
+    _clearDialogDraft = () {title.clear(); description.clear(); location.clear(); start.clear();};
+    try {
+      final route = DialogRoute<void>(context: context, builder: (dialogContext) => StatefulBuilder(builder: (context, update) => AlertDialog(
+        title: Text(calendarLabels[cancel ? 'cancel' : 'edit']!),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(key: const ValueKey('calendar-title'), controller: title, enabled: !busy,
+            decoration: InputDecoration(labelText: calendarLabels[cancel ? 'reason' : 'title'])),
+          if(ordinary) ...[
+            Text(calendarLabels['detailsAudience']!),
+            TextField(key: const ValueKey('calendar-description'), controller: description, enabled: !busy, minLines: 2, maxLines: 4,
+              decoration: InputDecoration(labelText: calendarLabels['description'])),
+            TextField(key: const ValueKey('calendar-location'), controller: location, enabled: !busy,
+              decoration: InputDecoration(labelText: calendarLabels['location'])),
+          ],
+          if(canReschedule) TextField(key: const ValueKey('calendar-edit-start'), controller: start, enabled: !busy && !needsReload,
+            decoration: const InputDecoration(labelText: 'सुरु समय (Start · Nepal UTC+05:45)', hintText: 'YYYY-MM-DDTHH:mm'),
+            onChanged: (_) { timeChanged = true; }),
+          if(error != null) Text(error!, key: const ValueKey('calendar-edit-error'), style: const TextStyle(color: Colors.red)),
+          if(needsReload) Text(calendarLabels['reloadRequired']!),
+        ])),
+        actions: [
+          TextButton(onPressed: busy ? null : () {if(dialogContext.mounted && checkCalendarSession() && !busy && _activeDialog?.isCurrent == true) Navigator.pop(dialogContext);}, child: Text(calendarLabels['close']!)),
+          if(needsReload) TextButton(onPressed: busy ? null : () async {
+            if(!dialogContext.mounted || !checkCalendarSession() || busy || _activeDialog?.isCurrent != true) return;
+            Navigator.pop(dialogContext);
+            await _loadEvents();
+          }, child: Text(calendarLabels['closeReload']!)),
+          TextButton(onPressed: busy || needsReload ? null : () async {
+            if(!dialogContext.mounted || !checkCalendarSession() || busy || needsReload || _activeDialog?.isCurrent != true) return;
+            final textError = cancel
+                ? (title.text.trim().length < 5 || title.text.trim().length > 1000 ? calendarLabels['reasonLimit'] : null)
+                : _textError(title.text, ordinary ? description.text : '', ordinary ? location.text : '');
+            if(textError != null) {update(() => error = textError); return;}
+            String? updatedStart;
+            if(canReschedule && timeChanged) {
+              try { updatedStart = nepalWallInputToUtc(start.text); }
+              on FormatException { update(() => error = 'मान्य मिति र समय दिनुहोस् (Enter YYYY-MM-DDTHH:mm · Nepal UTC+05:45)'); return; }
+            }
+            update(() {busy=true; error=null;});
+            try {
+              await widget.apiService.requestJson('/calendar/events/${event['id']}${cancel ? '/cancel' : ''}', method: cancel ? 'POST' : 'PATCH',
+                data: {'version': event['version'], (cancel ? 'reason' : 'title'): title.text.trim(),
+                  if(ordinary) 'description': description.text.trim(), if(ordinary) 'location': location.text.trim(),
+                  if(updatedStart != null) 'startsAt': updatedStart});
+              if(!checkCalendarSession()) return;
+              if(dialogContext.mounted) Navigator.pop(dialogContext);
+              await _loadEvents();
+            } catch(_) {
+              if(dialogContext.mounted && checkCalendarSession()) {
+                setState(() => _blockedEdits.add(event['id'] as String));
+                update(() {busy=false; needsReload=true; error=calendarLabels['editFailed'];});
+              }
+            }
+          }, child: Text(calendarLabels['save']!)),
+        ],
+      )));
+      _activeDialog=route;
+      await Navigator.of(context).push(route);
+      await route.completed;
+    } finally {
+      _activeDialog=null; _clearDialogDraft=null;
+      title.dispose(); description.dispose(); location.dispose(); start.dispose();
     }
   }
 
@@ -63,12 +587,17 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('सांस्कृतिक तथा पारिवारिक पात्रो (Calendar)'),
-        actions: [
-          IconButton(onPressed: _loadEvents, icon: const Icon(Icons.refresh)),
-        ],
+        title: const Text('पारिवारिक पात्रो · Calendar'),
+        bottom: PreferredSize(preferredSize: const Size.fromHeight(52), child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [
+          IconButton(tooltip: 'Calendar day month agenda', onPressed: !calendarSessionCurrent ? null : () { if(checkCalendarSession()) Navigator.push(context, MaterialPageRoute(builder: (_) => CalendarPeriodScreen(api: widget.apiService, loadCurrentMonth: true))); }, icon: const Icon(Icons.calendar_month)),
+          IconButton(tooltip: 'Browse all calendar events', onPressed: !calendarSessionCurrent ? null : () { if(checkCalendarSession()) Navigator.push(context, MaterialPageRoute(builder: (_) => CalendarBrowseScreen(api: widget.apiService))); }, icon: const Icon(Icons.list_alt)),
+          IconButton(tooltip: 'वार्षिक सम्झना (Annual reminders)', onPressed: !calendarSessionCurrent ? null : () { if(checkCalendarSession()) Navigator.push(context, MaterialPageRoute(builder: (_) => CalendarRecurrenceScreen(api: widget.apiService))); }, icon: const Icon(Icons.event_repeat)),
+          IconButton(tooltip: calendarLabels['resolveCreate'], onPressed: !calendarSessionCurrent || _resolvingCreate || !widget.apiService.hasPendingCalendarCreate ? null : () { _resolvePendingCreate(); }, icon: const Icon(Icons.fact_check)),
+          IconButton(tooltip: widget.apiService.hasPendingCalendarCreate ? 'बाँकी सिर्जना पुनः प्रयास (Retry pending creation)' : calendarLabels['create'], onPressed: !calendarSessionCurrent ? null : _create, icon: const Icon(Icons.add)),
+          IconButton(onPressed: !calendarSessionCurrent ? null : _loadEvents, icon: const Icon(Icons.refresh)),
+        ]))),
       ),
-      body: _loading
+      body: !calendarSessionCurrent ? const Center(child: Text(calendarSessionChanged)) : _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
               ? Center(
@@ -79,7 +608,7 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
                       children: [
                         Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
                         const SizedBox(height: 12),
-                        ElevatedButton(onPressed: _loadEvents, child: const Text('पुनः प्रयास गर्नुहोस्')),
+                        ElevatedButton(onPressed: !calendarSessionCurrent ? null : _loadEvents, child: const Text('पुनः प्रयास गर्नुहोस्')),
                       ],
                     ),
                   ),
@@ -95,9 +624,17 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
                           margin: const EdgeInsets.only(bottom: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           child: ListTile(
-                            leading: CircleAvatar(
-                              backgroundColor: Colors.amber.shade100,
-                              child: Icon(Icons.event, color: Colors.amber.shade900),
+                            key: ValueKey('calendar-event-${ev['id']}'),
+                            onTap: () async {
+                              if (!checkCalendarSession()) return;
+                              await Navigator.push(context, MaterialPageRoute(builder: (_) => CalendarEventDetailScreen(
+                                api: widget.apiService, eventId: ev['id'] as String,
+                                onEdit: (event) => _manage(event), onCancel: (event) => _manage(event, cancel: true))));
+                              if (checkCalendarSession()) await _loadEvents();
+                            },
+                            leading: const CircleAvatar(
+                              backgroundColor: AppTheme.softPeach,
+                              child: Icon(Icons.event, color: AppTheme.saffron),
                             ),
                             title: Text(
                               ev['title'] ?? 'कार्यक्रम',
@@ -107,8 +644,20 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const SizedBox(height: 4),
-                                Text('मिति: ${ev['solarDate'] ?? 'तिथि आधारित'} • दायरा: ${ev['audienceScope']}'),
-                                if (ev['location'] != null) Text('स्थान: ${ev['location']}'),
+                                Text('मिति: ${(ev['startsAt'] == null ? null : formatNepalInstant(ev['startsAt'] as String)) ?? ev['solarDate'] ?? 'तिथि आधारित'} • दायरा: ${ev['audienceScope']}'),
+                                if(ev['lifecycleState'] == 'CANCELLED') Text(calendarLabels['cancelled']!),
+                                if(ev['rsvpCounts'] != null) Text('${calendarLabels['attendance']}: ${ev['rsvpCounts']['going']} Going · ${ev['rsvpCounts']['maybe']} Maybe'),
+                                if(ev['canManage'] == true && ev['lifecycleState'] != 'CANCELLED') Wrap(children: [
+                                  if(ev['startsAt'] != null && ev['recurrenceRuleId'] == null && ['GENERAL_EVENT','COMMUNITY_MEETING'].contains(ev['eventType']))
+                                    TextButton(onPressed: () { if(checkCalendarSession()) Navigator.push(context, MaterialPageRoute(builder: (_) => CalendarRecurrenceScreen(api: widget.apiService, source: Map<String,dynamic>.from(ev as Map)))); }, child: const Text('वार्षिक सम्झना प्रस्ताव (Propose annual reminder)')),
+                                  TextButton(onPressed: _blockedEdits.contains(ev['id']) ? null : () => _manage(ev as Map), child: Text(calendarLabels['edit']!)),
+                                  TextButton(onPressed: _blockedEdits.contains(ev['id']) ? null : () => _manage(ev as Map, cancel: true), child: Text(calendarLabels['cancel']!)),
+                                ]),
+                                if (_blockedEdits.contains(ev['id'])) Text(calendarLabels['reloadRequired']!),
+                                if (['GENERAL_EVENT', 'COMMUNITY_MEETING'].contains(ev['eventType']))
+                                  Text(calendarLabels[ev['eventType'] == 'COMMUNITY_MEETING' ? 'communityMeeting' : 'generalEvent']!),
+                                if (ev['description'] is String && (ev['description'] as String).isNotEmpty) Text(ev['description'] as String),
+                                if (ev['location'] is String && (ev['location'] as String).isNotEmpty) Text('${calendarLabels['location']}: ${ev['location']}'),
                                 if (widget.apiService.authToken != null)
                                   Wrap(spacing: 8, children: [
                                     for (final option in const {'GOING': 'जानेछु (Going)', 'MAYBE': 'सम्भवतः (Maybe)', 'DECLINED': 'जान्न (Decline)'}.entries)
@@ -116,7 +665,7 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
                                         key: ValueKey('rsvp-${ev['id']}-${option.key}'),
                                         label: Text(option.value),
                                         selected: ev['myRsvp'] == option.key,
-                                        onSelected: _savingRsvps.contains(ev['id']) ? null
+                                        onSelected: _savingRsvps.contains(ev['id']) || ev['lifecycleState'] == 'CANCELLED' ? null
                                             : (_) => _rsvp(ev['id'] as String, option.key),
                                       ),
                                   ]),
@@ -130,5 +679,250 @@ class _CalendarEventsScreenState extends State<CalendarEventsScreen> {
                       },
                     ),
     );
+  }
+}
+
+class CalendarBrowseScreen extends StatefulWidget {
+  const CalendarBrowseScreen({super.key, required this.api});
+  final GenealogyApiService api;
+
+  @override
+  State<CalendarBrowseScreen> createState() => _CalendarBrowseScreenState();
+}
+
+class _CalendarBrowseScreenState extends State<CalendarBrowseScreen>
+    with CalendarSessionGuard<CalendarBrowseScreen> {
+  int _epoch = 0;
+  int? _year;
+  int? _month;
+  String? _next;
+  String? _cursor;
+  var _items = <Map<String, dynamic>>[];
+  var _busy = true;
+  var _failed = false;
+  var _loaded = false;
+
+  @override
+  GenealogyApiService get calendarApi => widget.api;
+
+  @override
+  void clearCalendarSession() {
+    _epoch++;
+    _year = null;
+    _month = null;
+    _next = null;
+    _cursor = null;
+    _items = [];
+    _busy = _failed = _loaded = false;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _clearResults() {
+    _epoch++;
+    _next = null;
+    _cursor = null;
+    _items = [];
+    _failed = _loaded = false;
+  }
+
+  Future<void> _load([String? before]) async {
+    if (!checkCalendarSession() ||
+        (_year != null && !BsDay.supportedYears.contains(_year))) {
+      return;
+    }
+    final epoch = ++_epoch;
+    setState(() {
+      _busy = true;
+      _failed = _loaded = false;
+      _items = [];
+      _next = null;
+      _cursor = before;
+    });
+    final query = Uri(queryParameters: {
+      if (before != null) 'before': before,
+      if (_year != null) 'yearBs': _year.toString(),
+      if (_month != null) 'monthBs': _month.toString(),
+    }).query;
+    try {
+      final result = await widget.api.requestJson('/calendar/browse?$query')
+          as Map<String, dynamic>;
+      if (epoch != _epoch || !checkCalendarSession()) return;
+      setState(() {
+        _items = (result['items'] as List).cast<Map<String, dynamic>>();
+        _next = result['nextBefore'] as String?;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (epoch == _epoch && checkCalendarSession()) {
+        setState(() => _failed = true);
+      }
+    } finally {
+      if (epoch == _epoch && checkCalendarSession()) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+          title: Text(context.launchText(
+              ne: 'कार्यक्रम खोज्नुहोस्', en: 'Browse all events'))),
+      body: !calendarSessionCurrent
+          ? const Center(child: Text(calendarSessionChanged))
+          : ListView(padding: const EdgeInsets.all(16), children: [
+              Text(
+                context.launchText(
+                  ne: 'यी फिल्टरहरू वि.सं. मिति भएका कार्यक्रममा लागू हुन्छन्। सबै पात्रोका कार्यक्रम हेर्न सबै वर्ष र महिना छान्नुहोस्।',
+                  en: 'These filters apply to events recorded in BS. Choose all years and months to see events from both calendars.',
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                key: const ValueKey('calendar-filter-year'),
+                isExpanded: true,
+                initialValue: _year ?? 0,
+                decoration: InputDecoration(
+                    labelText:
+                        context.launchText(ne: 'वि.सं. वर्ष', en: 'BS year')),
+                items: [
+                  DropdownMenuItem(
+                      value: 0,
+                      child: Text(
+                          context.launchText(ne: 'सबै वर्ष', en: 'All years'))),
+                  for (final year in BsDay.supportedYears.toList().reversed)
+                    DropdownMenuItem(
+                        value: year, child: Text(context.bsNumber(year))),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        if (!checkCalendarSession() ||
+                            value == null ||
+                            (value != 0 &&
+                                !BsDay.supportedYears.contains(value))) {
+                          return;
+                        }
+                        setState(() {
+                          _year = value == 0 ? null : value;
+                          _clearResults();
+                        });
+                      },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                isExpanded: true,
+                initialValue: _month ?? 0,
+                decoration: InputDecoration(
+                    labelText:
+                        context.launchText(ne: 'वि.सं. महिना', en: 'BS month')),
+                items: [
+                  DropdownMenuItem(
+                      value: 0,
+                      child: Text(context.launchText(
+                          ne: 'सबै महिना', en: 'All months'))),
+                  for (var month = 1; month <= 12; month++)
+                    DropdownMenuItem(
+                        value: month, child: Text(context.bsMonthName(month))),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        if (!checkCalendarSession() || value == null) return;
+                        setState(() {
+                          _month = value == 0 ? null : value;
+                          _clearResults();
+                        });
+                      },
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _busy ? null : () => _load(),
+                child: Text(context.launchText(
+                    ne: 'फिल्टर लागू गर्नुहोस्', en: 'Apply calendar filters')),
+              ),
+              if (_busy)
+                Center(
+                    child: CircularProgressIndicator(
+                  semanticsLabel: context.launchText(
+                      ne: 'कार्यक्रम लोड हुँदैछन्', en: 'Loading events'),
+                ))
+              else if (_failed) ...[
+                Text(context.launchText(
+                    ne: 'कार्यक्रम लोड गर्न सकिएन।',
+                    en: 'Could not load events.')),
+                TextButton(
+                    onPressed: () => _load(_cursor),
+                    child: Text(context.launchText(
+                        ne: 'फेरि प्रयास गर्नुहोस्',
+                        en: 'Retry calendar page'))),
+              ] else if (_loaded && _items.isEmpty)
+                Text(context.launchText(
+                    ne: 'यी फिल्टरसँग मिल्ने कार्यक्रम छैनन्।',
+                    en: 'No events match these filters.'))
+              else
+                for (final event in _items)
+                  Card(
+                      child: ListTile(
+                    title: Text(event['title'] as String),
+                    subtitle: Text(_eventDate(event)),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      if (!checkCalendarSession()) return;
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => CalendarEventDetailScreen(
+                              api: widget.api,
+                              eventId: event['id'] as String)));
+                    },
+                  )),
+              if (_loaded) ...[
+                TextButton(
+                    onPressed: _busy ? null : () => _load(),
+                    child: Text(context.launchText(
+                        ne: 'पछिल्ला कार्यक्रम',
+                        en: 'Latest calendar events'))),
+                TextButton(
+                    onPressed:
+                        _busy || _next == null ? null : () => _load(_next),
+                    child: Text(context.launchText(
+                        ne: 'पुराना कार्यक्रम', en: 'Older calendar events'))),
+              ],
+            ]),
+    );
+  }
+
+  String _eventDate(Map<String, dynamic> event) {
+    final solar = event['solarDate'] as String?;
+    final start = event['startsAt'] as String?;
+    final bs = solar == null ? null : BsDay.parse(solar);
+    if (bs != null) return context.bsDate(bs);
+    if (start != null) return formatNepalInstant(start);
+    final year = event['tithiYearBs'] as int?;
+    final month = event['tithiMonthBs'] as int?;
+    final number = event['tithiNumber'] as int?;
+    final paksha = switch (event['tithiPaksha']) {
+      'SHUKLA' => context.launchText(ne: 'शुक्ल पक्ष', en: 'Shukla Paksha'),
+      'KRISHNA' => context.launchText(ne: 'कृष्ण पक्ष', en: 'Krishna Paksha'),
+      _ => '',
+    };
+    final unavailable = context.launchText(
+        ne: 'तिथि रूपान्तरण उपलब्ध छैन', en: 'Tithi conversion unavailable');
+    if (year == null ||
+        month == null ||
+        month < 1 ||
+        month > 12 ||
+        number == null) {
+      return unavailable;
+    }
+    final recorded = context.bsMonthYear(BsDay(year, month, 1));
+    return '$recorded · $paksha ${context.bsNumber(number)} · $unavailable';
   }
 }

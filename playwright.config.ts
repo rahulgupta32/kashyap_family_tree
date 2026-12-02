@@ -5,7 +5,7 @@ import * as path from 'path';
 import { execSync } from 'child_process';
 
 function getDatabaseHost(): string {
-  if (process.env.DB_HOST && process.env.DB_HOST !== '127.0.0.1' && process.env.DB_HOST !== 'localhost') {
+  if (process.env.DB_HOST) {
     return process.env.DB_HOST;
   }
   if (process.platform === 'win32') {
@@ -41,6 +41,8 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${ADMIN_PORT}`,
     trace: 'retain-on-failure',
+    // APIRequestContext shares browser cookies but does not synthesize Origin.
+    extraHTTPHeaders: { Origin: `http://127.0.0.1:${ADMIN_PORT}` },
   },
   projects: [
     {

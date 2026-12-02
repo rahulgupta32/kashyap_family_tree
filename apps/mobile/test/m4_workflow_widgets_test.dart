@@ -29,9 +29,11 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: SignInScreen(apiService: service,
         onSignedIn: () => signedIn = true, onBrowsePublic: () {})));
       await tester.enterText(find.byKey(const Key('sign-in-phone')), '+9779840000001');
+      await tester.ensureVisible(find.byKey(const Key('sign-in-submit')));
       await tester.tap(find.byKey(const Key('sign-in-submit')));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('sign-in-code')), '123456');
+      await tester.ensureVisible(find.byKey(const Key('sign-in-submit')));
       await tester.tap(find.byKey(const Key('sign-in-submit')));
       await tester.pumpAndSettle();
       expect(signedIn, isTrue);
@@ -39,11 +41,11 @@ void main() {
       expect(store.value, contains('ui-refresh'));
     });
 
-    testWidgets('profile loads saved values and saves details and privacy in one request', (tester) async {
+    testWidgets('profile saves details without replaying unchanged visibility', (tester) async {
       var patches = 0;
       final service = GenealogyApiService(client: MockClient((request) async {
         if (request.method == 'GET') {
-          return jsonResponse({'person': {'currentAddress': 'Saved address', 'occupation': 'Teacher'},
+          return jsonResponse({'personId': 'fictional-person', 'person': {'currentAddress': 'Saved address', 'occupation': 'Teacher'},
             'privacy': {'profileVisibility': 'PRIVATE', 'contactVisibility': 'IMMEDIATE_FAMILY', 'addressVisibility': 'PRIVATE'}});
         }
         patches++;
@@ -52,7 +54,7 @@ void main() {
         final body = jsonDecode(request.body);
         expect(body['currentAddress'], 'Updated address');
         expect(body['occupation'], 'Teacher');
-        expect(body['privacy']['profileVisibility'], 'PRIVATE');
+        expect(body.containsKey('privacy'), isFalse);
         return jsonResponse({});
       }))..setAuthToken('mock-access');
       addTearDown(service.dispose);
@@ -60,21 +62,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Saved address'), findsOneWidget);
       await tester.enterText(find.byType(TextField).first, 'Updated address');
-      final save = find.text('सेटिङहरू सुरक्षित गर्नुहोस् (Save Settings)');
+      final save = find.text('Save changes');
       await tester.ensureVisible(save);
       await tester.tap(save);
       await tester.pumpAndSettle();
       expect(patches, 1);
-      expect(find.text('प्रोफाइल तथा गोपनीयता सेटिङ सफलतापूर्वक सुरक्षित गरियो।'), findsOneWidget);
+      expect(find.text('Changes saved.'), findsOneWidget);
     });
 
     testWidgets('failed profile loading cannot overwrite fields with empty defaults', (tester) async {
-      final service = GenealogyApiService(client: MockClient((_) async => jsonResponse({}, 503)));
+      final service = GenealogyApiService(client: MockClient((_) async => jsonResponse({}, 503)))..setAuthToken('mock-access');
       addTearDown(service.dispose);
       await tester.pumpWidget(MaterialApp(home: ProfilePrivacyScreen(apiService: service)));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
-      expect(find.text('पुनः प्रयास (Retry)'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
     });
 
     testWidgets('calendar RSVP posts the chosen event and reloads persisted response', (tester) async {
@@ -104,6 +106,8 @@ void main() {
       final service = FakeGenealogyApiService()..setAuthToken('mock-access');
       addTearDown(service.dispose);
       await tester.pumpWidget(MaterialApp(home: PersonSearchScreen(apiService: service)));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'हरि');
       await tester.pumpAndSettle();
       await tester.tap(find.text('हरि प्रसाद अधिकारी (परीक्षण)'));
       await tester.pumpAndSettle();

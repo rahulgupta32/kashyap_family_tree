@@ -1,3 +1,6 @@
+import { PolicyAcknowledgementService } from './policy-acknowledgement.service';
+import { Header } from '@nestjs/common';
+import { allowedFields } from '../community/community-policy';
 import {
   Controller,
   Get,
@@ -15,6 +18,7 @@ import {
 import { Response } from 'express';
 import {
   UpdateProfileDto,
+  CompletePersonalProfileDto,
   PrivacySettingsDto,
   NotificationPreferencesDto,
   UserSessionDto,
@@ -29,12 +33,30 @@ import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 
 @Controller(['me', 'profile'])
 export class ProfileController {
-  constructor(private readonly profileService: ProfileService) {}
+  constructor(private readonly profileService: ProfileService, private readonly policies:PolicyAcknowledgementService) {}
+
+  @Get('policies')
+  @Header('Cache-Control','private, no-store')
+  @UseGuards(JwtAuthGuard)
+  policyStatus(@CurrentUser() user:AuthenticatedUser){return this.policies.list(user.id);}
+
+  @Post('policies/acknowledgements')
+  @Header('Cache-Control','private, no-store')
+  @UseGuards(JwtAuthGuard)
+  acknowledgePolicy(@CurrentUser() user:AuthenticatedUser,@Body() body:any){return this.policies.accept(user.id,body);}
 
   @Get(['', 'me'])
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(JwtAuthGuard)
   async getMe(@CurrentUser() user: AuthenticatedUser): Promise<UserProfileDetailDto> {
     return this.profileService.getMe(user.id);
+  }
+
+  @Post('onboarding')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(JwtAuthGuard)
+  completePersonalProfile(@CurrentUser() user: AuthenticatedUser, @Body() body: CompletePersonalProfileDto) {
+    return this.profileService.completePersonalProfile(user.id, body);
   }
 
   @Patch(['profile', ''])
@@ -46,24 +68,38 @@ export class ProfileController {
     return this.profileService.updateProfile(user.id, dto);
   }
 
+  @Post('claim-evidence')
+  @Header('Cache-Control','private, no-store')
+  @UseGuards(JwtAuthGuard)
+  uploadClaimEvidence(@CurrentUser() user:AuthenticatedUser,@Body() body:any){return this.profileService.uploadClaimEvidence(user.id,body);}
+
   @Post('photo')
   @UseGuards(JwtAuthGuard)
   async uploadPhoto(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { mimeType: string; dataBase64: string },
+    @Body() body: { mimeType: string; dataBase64: string; crop?: unknown },
   ) {
-    return this.profileService.uploadPhoto(user.id, body.mimeType, body.dataBase64);
+    allowedFields(body,['mimeType','dataBase64','crop']);
+    return this.profileService.uploadPhoto(user.id, body.mimeType, body.dataBase64, body.crop);
   }
+
+  @Get('media/:assetId/processing')
+  @UseGuards(JwtAuthGuard)
+  imageProcessing(@CurrentUser() user:AuthenticatedUser,@Param('assetId') id:string){return this.profileService.imageProcessing(id,user);}
+
+  @Post('media/:assetId/retry')
+  @UseGuards(JwtAuthGuard)
+  retryImage(@CurrentUser() user:AuthenticatedUser,@Param('assetId') id:string){return this.profileService.imageProcessing(id,user,true);}
+
+  @Delete('photo')
+  @UseGuards(JwtAuthGuard)
+  removePhoto(@CurrentUser() user:AuthenticatedUser){return this.profileService.removePhoto(user.id);}
 
   @Get('privacy')
   @UseGuards(JwtAuthGuard)
   async getPrivacy(@CurrentUser() user: AuthenticatedUser): Promise<PrivacySettingsDto> {
     const profile = await this.profileService.getMe(user.id);
-    return profile.privacy || {
-      profileVisibility: 'VERIFIED_COMMUNITY',
-      contactVisibility: 'IMMEDIATE_FAMILY',
-      addressVisibility: 'IMMEDIATE_FAMILY',
-    };
+    return profile.privacy;
   }
 
   @Put('privacy')
@@ -151,13 +187,16 @@ export class ProfileController {
     @Query('u') queryU?: string,
     @Query('expires') queryExpires?: string,
     @Query('sig') querySig?: string,
+    @Query('variant') variant?: string,
     @Res() res?: any,
   ) {
     const effectiveUser = queryUser || queryU;
-    const media = await this.profileService.getMediaAsset(assetId, user, effectiveUser, queryExpires, querySig);
-    if (res && res.setHeader && res.sendFile) {
+    const media = await this.profileService.getMediaAsset(assetId, user, effectiveUser, queryExpires, querySig, variant);
+    if (res && res.setHeader && res.send) {
       res.setHeader('Content-Type', media.mimeType);
-      res.sendFile(media.filePath);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(media.buffer);
       return;
     }
     return media;

@@ -13,7 +13,9 @@ export interface DisposableDatabase {
 }
 
 export function getDatabaseHost(): string {
-  if (process.env.DB_HOST && process.env.DB_HOST !== '127.0.0.1' && process.env.DB_HOST !== 'localhost') {
+  // Explicit configuration wins, including Docker Desktop's loopback ports.
+  // WSL discovery is only a fallback for an unconfigured development machine.
+  if (process.env.DB_HOST) {
     return process.env.DB_HOST;
   }
   if (process.platform === 'win32') {
